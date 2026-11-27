@@ -149,7 +149,9 @@ run is logged to `~/.local/share/adobe-wine/logs/open-<name>.log`.
   terminal (`./Setup.exe`). If the system Wine's `wine-binfmt` is installed, that one is kept.
 - **`.reg` files** are imported into the prefix with a double-click (a notification confirms it).
 - **Program icons**: `.exe` files show their own icon in the file manager, as on Windows
-  (a thumbnailer, `lib/exe_thumbnailer.py`). `.msi` files keep the generic icon.
+  (a thumbnailer, `lib/exe_thumbnailer.py`). `.msi` files keep the generic icon. The file manager
+  reads its thumbnailers when it starts: after the first install, close its windows or run
+  `nemo -q` (Cinnamon) / `nautilus -q` (GNOME) once.
 
 ### Your files: presets, scripts, fonts
 
