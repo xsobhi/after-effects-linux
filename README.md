@@ -60,10 +60,12 @@ git clone https://github.com/xsobhi/after-effects-linux.git
 ```
 
 Then open the folder in your file manager and double-click **`install.sh`** (choose *Run*),
-or run `./install.sh --gui`. The installer window walks you through it:
+or run `./install.sh --gui`. On a fresh Ubuntu / Linux Mint it first installs GTK 4 for Python, which
+the installer window needs (your password is asked once). The installer window walks you through it:
 
 1. **Welcome** — checks the system packages it needs and installs missing ones for you
-   (asks for your password), and lists the Adobe apps it already finds in Wine prefixes.
+   (asks for your password), including the **32-bit libraries** Wine needs (it turns on Ubuntu's
+   `i386` architecture if it's off), and lists the Adobe apps it already finds in Wine prefixes.
 2. **Wine** — lists every Wine on the computer (system Wine, Steam and Heroic Proton,
    Lutris, Bottles, PlayOnLinux), marking the machine's default one. The recommended
    choice is preselected: Proton-CachyOS 11.0 with this project's fixes, downloaded if
@@ -83,10 +85,25 @@ settings later.
 From a terminal, the same choices are options (saved in `~/.config/adobe-wine/config`):
 
 ```sh
-sudo apt install python3-gi python3-xlib python3-cryptography curl xz-utils cabextract unzip zenity xdg-utils
 ./install.sh [--prefix DIR] [--runner-dir DIR] [--wine DIR] [--adobe-installer Set-up.exe] \
              [--no-nvidia] [--no-theme] [--no-menu] [--no-exe-handler]
 ```
+
+Run from a terminal, it installs the missing system packages with `sudo` itself. To install them
+by hand instead (Ubuntu 24.04 / Mint 22 names; `./install.sh --missing-packages` lists exactly what's missing):
+
+```sh
+sudo dpkg --add-architecture i386 && sudo apt update
+sudo apt install python3-gi gir1.2-gtk-4.0 python3-xlib python3-gi-cairo python3-pil python3-cryptography \
+    curl xz-utils cabextract unzip zenity xdg-utils fontconfig \
+    libc6:i386 libstdc++6:i386 libfreetype6:i386 libfontconfig1:i386 libgnutls30t64:i386 libx11-6:i386 \
+    libxext6:i386 libxrender1:i386 libxrandr2:i386 libxi6:i386 libxcursor1:i386 libxinerama1:i386 \
+    libxcomposite1:i386 libxkbcommon0:i386 libwayland-client0:i386 libudev1:i386 libdbus-1-3:i386 \
+    libpulse0:i386 libasound2t64:i386 libgl1:i386 libvulkan1:i386
+```
+
+**NVIDIA GPU:** install the NVIDIA driver first (Driver Manager, or `sudo ubuntu-drivers install`) and
+restart; a fresh Mint uses `nouveau`, which gives no CUDA and no GPU acceleration in After Effects.
 
 `install.sh` downloads the pinned Proton-CachyOS build, patches it, installs the tools to
 `~/.local/share/adobe-wine/app` and sets up every Wine prefix where it finds an After
@@ -141,6 +158,13 @@ adobe-wine PROGRAM.exe           run anything in the Adobe prefix (winecfg, rege
 
 ## Troubleshooting
 
+- **`wineboot failed`** / **`/lib/ld-linux.so.2: could not open`** during setup: the 32-bit system
+  libraries are missing (a fresh Ubuntu/Mint has none). Update this repo and run `install.sh` again,
+  it installs them; or install the list under *Install* by hand.
+- **"The installer window needs GTK 4 for Python"**: `sudo apt install python3-gi gir1.2-gtk-4.0`
+  (newer versions of `install.sh` do this themselves).
+- **No GPU acceleration / no CUDA**: check `nvidia-smi` works. Without the NVIDIA driver After Effects
+  runs on the CPU only.
 - Apps started from the menu log Wine errors and drag-and-drop events to
   `~/.local/share/adobe-wine/logs/<app>.log` (previous run: `.log.1`); `ADOBE_WINE_LOG=-` turns it off.
 - Open/Save dialog calls are traced to `C:\users\steamuser\AppData\Local\Temp\adobe-filedialog.log`

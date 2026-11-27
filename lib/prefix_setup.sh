@@ -167,7 +167,14 @@ setup_prefix() {  # setup_prefix PREFIX
     say "Preparing Wine prefix: $pfx"
     mkdir -p "$pfx"
     stop_prefix "$pfx"
-    wine_in "$pfx" wineboot -u >/dev/null 2>&1 || die "wineboot failed for $pfx"
+    local out
+    if ! out=$(wine_in "$pfx" wineboot -u 2>&1); then
+        printf '%s\n' "$out" | tail -n 15 >&2
+        if grep -q 'ld-linux\.so\.2' <<<"$out"; then
+            die "wineboot failed for $pfx: the 32-bit system libraries are missing. Install them with:  sudo dpkg --add-architecture i386 && sudo apt update && sudo apt install $(i386_missing | tr '\n' ' ')"
+        fi
+        die "wineboot failed for $pfx (output above)"
+    fi
     stop_prefix "$pfx"
     # winetricks looks for C:\windows\Fonts with exactly that case.
     if [[ -d "$win/fonts" && ! -e "$win/Fonts" ]]; then mv "$win/fonts" "$win/Fonts"; fi

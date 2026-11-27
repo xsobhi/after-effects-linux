@@ -64,8 +64,13 @@ class Installer(Gtk.Application):
     def install_packages(self, packages):
         """apt-get install through pkexec (the desktop's password prompt)."""
         self.show_progress('Installing system packages…')
-        self.job = Job(['pkexec', 'apt-get', 'install', '-y'] + packages, self.on_progress, self.on_log,
-                       self.packages_done)
+        cmd = ['pkexec', 'apt-get', 'install', '-y'] + packages
+        foreign = subprocess.run(['dpkg', '--print-foreign-architectures'], capture_output=True, text=True).stdout
+        if any(p.endswith(':i386') for p in packages) and 'i386' not in foreign.split():
+            # Wine's 32-bit side needs 32-bit libraries: enable the i386 architecture first
+            cmd = ['pkexec', 'sh', '-c', 'dpkg --add-architecture i386 && apt-get update && '
+                   'apt-get install -y "$@"', 'sh'] + packages
+        self.job = Job(cmd, self.on_progress, self.on_log, self.packages_done)
         self.job.start()
 
     def packages_done(self, code):

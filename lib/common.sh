@@ -37,6 +37,46 @@ download() {
     mv "$dest.part" "$dest"
 }
 
+# i386_missing — Debian/Ubuntu package names (with :i386) of the 32-bit libraries Wine needs
+# that are not installed. Proton-CachyOS bundles most libraries but runs its 32-bit side on the
+# system's libc, X11, FreeType, GnuTLS, GL, Vulkan and sound libraries; a fresh Ubuntu/Mint has
+# none of them, and wineboot then fails with "/lib/ld-linux.so.2: could not open".
+i386_missing() {
+    local have lib pkgs pkg
+    have=$(ldconfig -p 2>/dev/null | grep -F '(libc6)' || true)  # 32-bit x86 entries only
+    while read -r lib pkgs; do
+        grep -qF "$lib " <<<"$have" && continue
+        [[ $lib == ld-linux.so.2 && -e /lib/ld-linux.so.2 ]] && continue
+        for pkg in ${pkgs//|/ }; do  # first name this distribution has (Ubuntu 24.04+ uses t64 names)
+            if apt-cache show "$pkg" >/dev/null 2>&1 || [[ $pkg == "${pkgs##*|}" ]]; then
+                echo "$pkg:i386"; break
+            fi
+        done
+    done <<'EOF'
+ld-linux.so.2 libc6
+libstdc++.so.6 libstdc++6
+libfreetype.so.6 libfreetype6
+libfontconfig.so.1 libfontconfig1
+libgnutls.so.30 libgnutls30t64|libgnutls30
+libX11.so.6 libx11-6
+libXext.so.6 libxext6
+libXrender.so.1 libxrender1
+libXrandr.so.2 libxrandr2
+libXi.so.6 libxi6
+libXcursor.so.1 libxcursor1
+libXinerama.so.1 libxinerama1
+libXcomposite.so.1 libxcomposite1
+libxkbcommon.so.0 libxkbcommon0
+libwayland-client.so.0 libwayland-client0
+libudev.so.1 libudev1
+libdbus-1.so.3 libdbus-1-3
+libpulse.so.0 libpulse0
+libasound.so.2 libasound2t64|libasound2
+libGL.so.1 libgl1
+libvulkan.so.1 libvulkan1
+EOF
+}
+
 wine_in() {  # wine_in PREFIX ARGS... — run the patched runner in a given prefix
     ADOBE_WINE_PREFIX="$1" "$BIN_DIR/adobe-wine" "${@:2}"
 }

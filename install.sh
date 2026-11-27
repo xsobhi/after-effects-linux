@@ -21,7 +21,18 @@ repo=$(dirname "$(readlink -f "$0")")
 LIB_DIR=$repo/lib
 
 if [[ "${1:-}" == --gui || ( $# -eq 0 && ! -t 0 && -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ) ]]; then
-    if python3 -c 'import gi; gi.require_version("Gtk", "4.0")' 2>/dev/null; then
+    gtk4() { python3 -c 'import gi; gi.require_version("Gtk", "4.0")' 2>/dev/null; }
+    # A fresh Ubuntu/Mint has no GTK 4 for Python: install it (the desktop asks for the password)
+    if ! gtk4 && command -v apt-get >/dev/null && command -v pkexec >/dev/null; then
+        if command -v zenity >/dev/null; then
+            pkexec apt-get install -y python3-gi gir1.2-gtk-4.0 2>&1 |
+                zenity --progress --pulsate --auto-close --no-cancel --width=440 --title="After Effects on Linux" \
+                    --text="Installing GTK 4 for Python, needed by the installer window…" 2>/dev/null || true
+        else
+            pkexec apt-get install -y python3-gi gir1.2-gtk-4.0 >/dev/null 2>&1 || true
+        fi
+    fi
+    if gtk4; then
         exec python3 "$LIB_DIR/installer/main.py" "$repo"
     fi
     msg="The installer window needs GTK 4 for Python. Install it with:\n\n  sudo apt install python3-gi gir1.2-gtk-4.0\n\nthen open install.sh again."
@@ -52,6 +63,7 @@ cairo python3-gi-cairo
 PIL python3-pil
 cryptography.x509 python3-cryptography
 EOF
+    if command -v dpkg >/dev/null && [[ -z "${ADOBE_WINE_RUNNER:-}" ]]; then i386_missing; fi
 }
 
 setup=1 adobe_installer=
@@ -76,7 +88,17 @@ done
 [[ $(uname -m) == x86_64 ]] || die "x86_64 Linux is required"
 mapfile -t missing < <(missing_packages)
 if ((${#missing[@]})); then
-    die "missing packages. Install them with:  sudo apt install ${missing[*]}"
+    enable_i386=
+    if [[ "${missing[*]}" == *:i386* ]] && ! dpkg --print-foreign-architectures | grep -qx i386; then
+        enable_i386="sudo dpkg --add-architecture i386 && sudo apt update && "
+    fi
+    if [[ -t 0 ]] && command -v apt-get >/dev/null; then  # from a terminal: install them now
+        say "Installing the missing system packages: ${missing[*]}"
+        if [[ -n "$enable_i386" ]]; then sudo dpkg --add-architecture i386 && sudo apt-get update; fi
+        sudo apt-get install -y "${missing[@]}" || die "could not install: ${missing[*]}"
+        mapfile -t missing < <(missing_packages)
+    fi
+    ((${#missing[@]} == 0)) || die "missing packages. Install them with:  ${enable_i386}sudo apt install ${missing[*]}"
 fi
 
 # Save the choices (later runs, adobe-wine and ae-linux read them), then load them back.
