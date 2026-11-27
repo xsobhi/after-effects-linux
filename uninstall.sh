@@ -17,7 +17,16 @@ for f in "$APPS_DIR"/adobe-wine-*.desktop; do
     [[ -n "$script" && -f "$script" ]] && grep -q 'adobe-wine' "$script" && rm -f "$script"
     rm -f "$f"
 done
+desktop=$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")
+for f in "$desktop"/adobe-wine-*.desktop; do
+    [[ -e "$f" ]] && rm -f "$f"
+done
 rm -f "$APPS_DIR/ae-linux-setup.desktop" "$data"/icons/hicolor/256x256/apps/adobe-wine-*
+rm -f "$data/thumbnailers/adobe-wine-exe.thumbnailer" "$data/adobe-wine/desktop-shortcuts"
+if [[ -e /etc/binfmt.d/adobe-wine.conf ]]; then
+    sudo sh -c 'rm -f /etc/binfmt.d/adobe-wine.conf; [ -e /proc/sys/fs/binfmt_misc/adobe-wine ] && echo -1 > /proc/sys/fs/binfmt_misc/adobe-wine' ||
+        warn "remove /etc/binfmt.d/adobe-wine.conf as root"
+fi
 rm -f "$data/mime/packages/adobe-wine.xml"
 update-mime-database "$data/mime" 2>/dev/null || true
 update-desktop-database "$APPS_DIR" 2>/dev/null || true

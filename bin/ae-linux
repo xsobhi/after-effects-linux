@@ -5,6 +5,8 @@
 #   ae-linux setup [PREFIX...]        prepare prefixes with installs (default: all found, or
 #                                     the default prefix) and create menu entries
 #   ae-linux install-app SETUP.exe [PREFIX]   run an Adobe installer in a prefix
+#   ae-linux launchers [--wait]       menu entries + desktop shortcuts for the Adobe apps found
+#                                     (--wait: once nothing runs in the prefix; after installers)
 #   ae-linux theme [PREFIX]           re-apply the desktop theme after changing it
 #   ae-linux fonts [PREFIX...]        bring fonts up to date (adobe-wine does it when needed)
 #   ae-linux verify [PREFIX]          check every Adobe program file against Adobe's signature
@@ -35,7 +37,12 @@ make_launchers() {
 cmd=${1:-help}
 shift || true
 case "$cmd" in
-    scan) python3 "$LIB_DIR/scan.py" "$@" ;;
+    scan) ADOBE_WINE_DEFAULT_PREFIX="$DEFAULT_PREFIX" python3 "$LIB_DIR/scan.py" "$@" ;;
+    launchers)
+        if [[ "${1:-}" == --wait && -n "$WINESERVER_BIN" ]]; then
+            WINEPREFIX="$DEFAULT_PREFIX" timeout 6h "$WINESERVER_BIN" -w 2>/dev/null || true
+        fi
+        make_launchers ;;
     setup)
         mapfile -t prefixes < <(if (($#)); then printf '%s\n' "$@"; else found_prefixes; fi)
         ((${#prefixes[@]})) || prefixes=("$DEFAULT_PREFIX")

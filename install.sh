@@ -168,6 +168,28 @@ Categories=AudioVideo;Video;Settings;
 EOF
 rm -rf "$ADOBE_WINE_HOME/tools"           # layout before app/ existed
 
+# .exe files marked executable (every file on an NTFS drive, many in zips) are run by the file
+# manager as Linux programs instead of opening with their default app, and fail silently. The
+# kernel hands them to adobe-wine-open instead (binfmt_misc, as Wine's wine-binfmt package does).
+register_binfmt() {
+    local conf=/etc/binfmt.d/adobe-wine.conf line=":adobe-wine:M::MZ::$BIN_DIR/adobe-wine-open:"
+    [[ "$(cat "$conf" 2>/dev/null)" == "$line" && -e /proc/sys/fs/binfmt_misc/adobe-wine ]] && return 0
+    if [[ -e /proc/sys/fs/binfmt_misc/wine ]]; then
+        warn "the system Wine handles executable .exe files (wine-binfmt): keeping it"
+        return 0
+    fi
+    command -v systemctl >/dev/null || return 0
+    local root=(sudo)
+    [[ -t 0 ]] || sudo -n true 2>/dev/null || root=(pkexec)  # installer window: the desktop's password prompt
+    say "Opening executable .exe files with this Wine (asks for your password)"
+    printf '%s\n' "$line" | "${root[@]}" sh -c \
+        'cat > /etc/binfmt.d/adobe-wine.conf && systemctl restart systemd-binfmt' ||
+        warn "could not register .exe files with the kernel; executable .exe files open with 'Open With' only"
+}
+if [[ "${ADOBE_WINE_EXE_HANDLER:-1}" != 0 ]]; then
+    register_binfmt
+fi
+
 if [[ -n "$setup" ]]; then
     "$BIN_DIR/ae-linux" setup
 fi

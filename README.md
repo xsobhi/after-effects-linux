@@ -126,6 +126,15 @@ Double-click **After Effects Linux Setup**: it searches `~/.wine`, Bottles, Lutr
 Heroic, PlayOnLinux and Steam compatdata, lists what it found (version, tested or
 experimental, files), and sets up the ones you tick.
 
+### Menu entries and desktop shortcuts
+
+Every Adobe app installed into the prefix (After Effects, Media Encoder, Premiere Pro, Audition,
+Photoshop, Illustrator, Animate, InDesign, Character Animator, Prelude, Bridge, Lightroom Classic)
+gets a menu entry and a desktop shortcut with its own icon, named as on Windows ("Adobe After
+Effects 2020"). This happens by itself when an installer you double-clicked finishes; the `.lnk`
+the Adobe installer puts on the desktop is replaced by the shortcut. A shortcut you delete is not
+put back. `ae-linux launchers` does it by hand.
+
 ### Plugins and other Windows installers
 
 Double-click any `.exe`, `.msi`, `.lnk` or `.bat` in your file manager: it runs in the Adobe
@@ -133,10 +142,35 @@ prefix with the patched runner (`adobe-wine-open FILE` does the same from a term
 installers find After Effects through its registry entries and install where it looks. Each
 run is logged to `~/.local/share/adobe-wine/logs/open-<name>.log`.
 
+- **Executable `.exe` files** (every file on an NTFS drive is marked executable, and many in zip
+  files) are run by the file manager as Linux programs instead of opening with their default app.
+  `install.sh` registers `.exe` files with the kernel (`/etc/binfmt.d/adobe-wine.conf`, like Wine's
+  `wine-binfmt` package), so they open in the Adobe prefix with a double-click too, and from a
+  terminal (`./Setup.exe`). If the system Wine's `wine-binfmt` is installed, that one is kept.
+- **`.reg` files** are imported into the prefix with a double-click (a notification confirms it).
+- **Program icons**: `.exe` files show their own icon in the file manager, as on Windows
+  (a thumbnailer, `lib/exe_thumbnailer.py`). `.msi` files keep the generic icon.
+
+### Your files: presets, scripts, fonts
+
+Windows' *Documents*, *Desktop*, *Downloads*, *Pictures*, *Music* and *Videos* in the prefix are your
+Linux folders, so everything goes where it does on Windows:
+
+| What | Where |
+|---|---|
+| After Effects user presets | `~/Documents/Adobe/After Effects 2020/User Presets` (created at AE's first start; the year matches your version) |
+| Media Encoder presets | `~/Documents/Adobe/Adobe Media Encoder/<version>/Presets` (made when you save your first preset) |
+| AE scripts / ScriptUI panels | `<prefix>/drive_c/Program Files/Adobe/Adobe After Effects 2020/Support Files/Scripts` (`ScriptUI Panels` inside it) |
+| Plugins (by hand) | `<prefix>/drive_c/Program Files/Adobe/Common/Plug-ins/7.0/MediaCore` (shared by AE, Premiere Pro and Media Encoder) |
+| Fonts | install them on Linux (double-click → *Install*, or copy to `~/.local/share/fonts`); every Adobe app in the prefix lists them from its next start |
+
+`<prefix>` is the folder you chose in the installer (default `~/.local/share/adobe-wine/prefix`).
+
 ## Commands
 
 ```
 ae-linux scan                    list installs found in Wine prefixes
+ae-linux launchers               menu entries + desktop shortcuts for the Adobe apps found
 ae-linux setup [PREFIX...]       (re)apply everything and create menu entries
 ae-linux install-app SETUP.exe   run an Adobe installer in the prefix
 ae-linux theme [PREFIX]          re-apply after changing your desktop theme

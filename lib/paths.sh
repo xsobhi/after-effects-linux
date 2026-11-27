@@ -8,7 +8,7 @@
 #   ADOBE_WINE_NVIDIA=0        do not render on the NVIDIA GPU of hybrid laptops
 #   ADOBE_WINE_THEME=0         keep Wine's own look (no GTK colours/visual style)
 #   ADOBE_WINE_MENU=0          no menu entries / .aep association
-#   ADOBE_WINE_EXE_HANDLER=0   do not open .exe/.msi/.lnk/.bat files with this Wine
+#   ADOBE_WINE_EXE_HANDLER=0   do not open .exe/.msi/.lnk/.bat/.reg files with this Wine
 ADOBE_WINE_HOME="${ADOBE_WINE_HOME:-$HOME/.local/share/adobe-wine}"
 ADOBE_WINE_CONFIG="${ADOBE_WINE_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/adobe-wine/config}"
 # shellcheck source=/dev/null

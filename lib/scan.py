@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Find Adobe After Effects / Media Encoder installs in Wine prefixes.
+"""Find Adobe app installs (After Effects, Media Encoder, Premiere Pro, Photoshop, ...) in Wine prefixes.
 
   scan.py [--json] [PREFIX...]     (no PREFIX: search the usual prefix locations)
 
@@ -8,6 +8,7 @@ For each install it reports the version and whether this project has tested it.
 import glob
 import json
 import os
+import re
 import struct
 import sys
 
@@ -25,6 +26,17 @@ APPS = [  # name, install-dir glob, main exe, extra files that cracks typically 
      ['Support Files/AfterFXLib.dll', 'Support Files/EAClient.dll', 'Support Files/SweetPeaSupport.dll']),
     ('Media Encoder', 'Adobe Media Encoder *', 'Adobe Media Encoder.exe',
      ['AMEFrontend.dll', 'EAClient.dll', 'SweetPeaSupport.dll']),
+    # the rest of the suite: menu entries and desktop shortcuts, not tested with this project
+    ('Premiere Pro', 'Adobe Premiere Pro *', 'Adobe Premiere Pro.exe', []),
+    ('Audition', 'Adobe Audition *', 'Adobe Audition.exe', []),
+    ('Photoshop', 'Adobe Photoshop *', 'Photoshop.exe', []),
+    ('Illustrator', 'Adobe Illustrator *', 'Support Files/Contents/Windows/Illustrator.exe', []),
+    ('Animate', 'Adobe Animate *', 'Animate.exe', []),
+    ('InDesign', 'Adobe InDesign *', 'InDesign.exe', []),
+    ('Character Animator', 'Adobe Character Animator *', 'Support Files/Adobe Character Animator.exe', []),
+    ('Prelude', 'Adobe Prelude *', 'Adobe Prelude.exe', []),
+    ('Bridge', 'Adobe Bridge *', 'Adobe Bridge.exe', []),
+    ('Lightroom Classic', 'Adobe Lightroom Classic*', 'Lightroom.exe', []),
 ]
 # Major version -> marketing year, and which combinations have been tested with this project.
 LATER = {22: 2022, 23: 2023, 24: 2024, 25: 2025, 26: 2026}
@@ -66,8 +78,12 @@ def scan(explicit=None):
                         continue
                     version = file_version(exe_path) or '?'
                     major = int(version.split('.')[0]) if version[0].isdigit() else 0
+                    year = YEARS.get(name, {}).get(major)
+                    if year is None:  # the year in the folder name: "Adobe Photoshop 2020"
+                        m = re.search(r'\b(20\d\d)\b', os.path.basename(app_dir))
+                        year = int(m.group(1)) if m else None
                     results.append({
-                        'app': name, 'version': version, 'year': YEARS[name].get(major),
+                        'app': name, 'version': version, 'year': year,
                         'folder': os.path.basename(app_dir), 'prefix': prefix, 'exe': exe_path,
                         'status': TESTED.get((name, major), 'experimental'),
                     })
@@ -81,7 +97,7 @@ def main(argv):
         print(json.dumps(found, indent=1))
         return 0
     if not found:
-        print('No After Effects or Media Encoder installs found in Wine prefixes.')
+        print('No Adobe apps found in Wine prefixes.')
     for r in found:
         print(f"{r['folder']} ({r['version']}, {r['status']})\n  {r['prefix']}")
     return 0
