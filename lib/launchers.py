@@ -79,7 +79,7 @@ def exe_icon(exe):
     """The exe's main icon as the bytes of an .ico file, or None."""
     with open(exe, 'rb') as f:
         res = pe_resources(f.read())
-    groups = sorted(k for k in res if k[0] == 14)
+    groups = [k for k in res if k[0] == 14]  # directory order: the first is the one Windows shows
     if not groups:
         return None
     grp = res[groups[0]]
