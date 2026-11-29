@@ -185,7 +185,7 @@ Linux folders, so everything goes where it does on Windows:
 
 `tools/make-bundle.sh` packs the whole setup into one file: the Wine prefix with the Adobe
 apps, plugins, scripts and settings, the patched Wine runner, this repository, the
-[Preset Browser](https://github.com/xsobhi/ae-preset-browser) and, if you want, a folder of
+[Sobhi Presets Browser](https://github.com/xsobhi/sobhi-presets-browser) and, if you want, a folder of
 preset packs. Close the Adobe apps first; the disk cache is left out.
 
 ```sh
