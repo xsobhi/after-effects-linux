@@ -142,10 +142,10 @@ cp -a "$repo/bin" "$repo/lib" "$repo/share" "$repo/prebuilt" "$repo/install.sh" 
     "$APP_DIR.new/"
 zig=${ZIG:-$(command -v zig || true)}
 if [[ -n "$zig" && -d "$repo/src" ]]; then
-    ZIG="$zig" "$repo/src/filedialog/build.sh" "$APP_DIR.new/filedialog.dll" >/dev/null
+    ZIG="$zig" "$repo/src/filedialog/build.sh" "$APP_DIR.new/filedialog.dll" "$APP_DIR.new/filedialog32.dll" >/dev/null
     ZIG="$zig" "$repo/src/reveal/build.sh" "$APP_DIR.new/winereveal.exe" >/dev/null
 else
-    cp "$repo/prebuilt/filedialog.dll" "$repo/prebuilt/winereveal.exe" "$APP_DIR.new/"
+    cp "$repo/prebuilt/filedialog.dll" "$repo/prebuilt/filedialog32.dll" "$repo/prebuilt/winereveal.exe" "$APP_DIR.new/"
 fi
 if [[ "$(readlink -f "$repo")" == "$(readlink -f "$APP_DIR")" ]]; then
     # re-run from the installed copy: keep running files in place, swap afterwards

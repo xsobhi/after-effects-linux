@@ -1,0 +1,110 @@
+Subject: [PATCH] win32u: Layered child windows don't blink or flicker while
+ being redrawn
+
+After Effects redraws its panel drop zones (layered children at alpha 38) all the time
+while a panel is held. When a child's bits were locked for drawing, the top-level flush
+presented the parent alone, so the drop zones blinked on and off; such a flush now waits
+for the next one. Also, setting the layered attributes of a child that already draws
+into its own bits only blends it again instead of repainting the parent beneath, which
+made the panels flicker.
+---
+ dlls/win32u/dce.c | 38 +++++++++++++++++++++++++++++++++-----
+ 1 file changed, 33 insertions(+), 5 deletions(-)
+
+diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
+index 3ee1764..eb4f943 100644
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -646,6 +646,7 @@ struct layered_child
+     HWND top;
+     struct window_surface *surface;  /* private bits, same layout as the top-level surface */
+     RECT shown;                      /* area blended in the last flush, surface coordinates */
++    BOOL changed;                    /* layered attributes changed: compose the area again */
+ };
+ 
+ static struct list layered_children = LIST_INIT( layered_children );
+@@ -787,6 +788,11 @@ static void layered_children_add_bounds( struct window_surface *surface )
+             NtGdiGetRgnBox( rgn, &rect );
+             NtGdiDeleteObjectApp( rgn );
+         }
++        if (child->changed)
++        {
++            add_bounds_rect( &surface->bounds, &rect );
++            child->changed = FALSE;
++        }
+         if (!EqualRect( &rect, &child->shown ))
+         {
+             add_bounds_rect( &surface->bounds, &child->shown );
+@@ -806,7 +812,7 @@ static void layered_children_add_bounds( struct window_surface *surface )
+  * driver may present the surface memory itself. Returns a copy of the original rows to
+  * put back after the flush (layered_children_restore), or NULL when nothing was blended. */
+ static void *layered_children_compose( struct window_surface *surface, const BITMAPINFO *info,
+-                                       void *bits, const RECT *dirty )
++                                       void *bits, const RECT *dirty, BOOL *busy )
+ {
+     struct layered_child *child;
+     BYTE *copy = NULL;
+@@ -832,11 +838,20 @@ static void *layered_children_compose( struct window_surface *surface, const BIT
+         if (!is_layered_child( child->hwnd, &key, &alpha, &flags )) continue;
+         if (!(rgn = get_layered_child_region( child->hwnd, child->top ))) continue;
+         NtGdiGetRgnBox( rgn, &child->shown );
+-        if (!intersect_rect( &box, &child->shown, dirty ) || pthread_mutex_trylock( &child->surface->mutex ))
++        if (!intersect_rect( &box, &child->shown, dirty ))
+         {
+             NtGdiDeleteObjectApp( rgn );
+             continue;
+         }
++        if (pthread_mutex_trylock( &child->surface->mutex ))
++        {
++            /* the child is being drawn: presenting the parent alone would make it blink
++             * (After Effects redraws its drop zones all the time while a panel is held),
++             * so leave this flush to the next one */
++            NtGdiDeleteObjectApp( rgn );
++            *busy = TRUE;
++            break;
++        }
+         if (!(flags & LWA_ALPHA)) alpha = 255;
+         key_pixel = (GetRValue( key ) << 16) | (GetGValue( key ) << 8) | GetBValue( key );
+ 
+@@ -882,10 +897,22 @@ static void *layered_children_compose( struct window_surface *surface, const BIT
+ void layered_child_changed( HWND hwnd )
+ {
+     HWND parent = NtUserGetAncestor( hwnd, GA_PARENT );
++    struct layered_child *child;
+     struct window_rects rects;
++    BOOL known = FALSE;
+     WND *win;
+ 
+     if (!parent || parent == NtUserGetDesktopWindow()) return;
++
++    /* already drawing into its own bits (After Effects sets the alpha of its panel drop
++     * zones over and over while a panel is held): only blend it again, repainting the
++     * parent each time made the panels beneath flicker */
++    pthread_mutex_lock( &layered_lock );
++    LIST_FOR_EACH_ENTRY( child, &layered_children, struct layered_child, entry )
++        if (child->hwnd == hwnd && child->surface) { child->changed = known = TRUE; break; }
++    pthread_mutex_unlock( &layered_lock );
++    if (known) return;
++
+     if ((win = get_win_ptr( hwnd )) && win != WND_DESKTOP && win != WND_OTHER_PROCESS)
+     {
+         invalidate_dce( win, NULL );
+@@ -941,14 +968,15 @@ W32KAPI void window_surface_flush( struct window_surface *surface )
+     {
+         BOOL shape_changed = update_surface_shape( surface, &surface->rect, &dirty, color_info, color_bits );
+         void *shape_bits = window_surface_get_shape( surface, shape_info );
++        BOOL busy = FALSE;
+         void *saved = has_layered_children( surface ) ?
+-                      layered_children_compose( surface, color_info, color_bits, &dirty ) : NULL;
++                      layered_children_compose( surface, color_info, color_bits, &dirty, &busy ) : NULL;
+ 
+         TRACE( "Flushing hwnd %p, surface %p %s, bounds %s, dirty %s\n", surface->hwnd, surface,
+                wine_dbgstr_rect( &surface->rect ), wine_dbgstr_rect( &surface->bounds ), wine_dbgstr_rect( &dirty ) );
+ 
+-        if (surface->funcs->flush( surface, &surface->rect, &dirty, color_info, color_bits,
+-                                   shape_changed, shape_info, shape_bits ))
++        if (!busy && surface->funcs->flush( surface, &surface->rect, &dirty, color_info, color_bits,
++                                            shape_changed, shape_info, shape_bits ))
+             reset_bounds( &surface->bounds );
+         if (saved)
+         {

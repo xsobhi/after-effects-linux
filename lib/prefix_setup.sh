@@ -22,6 +22,9 @@ run_winetricks() {  # run_winetricks PREFIX VERB...
 install_filedialog() {  # install_filedialog PREFIX REG
     local pfx=$1 reg=$2 clsid
     install -m 755 "$APP_DIR/filedialog.dll" "$pfx/drive_c/windows/system32/adobe-filedialog.dll"
+    # 32-bit programs (.NET tools such as the ZXP installer) look in syswow64: same registration
+    [[ -f "$APP_DIR/filedialog32.dll" && -d "$pfx/drive_c/windows/syswow64" ]] &&
+        install -m 755 "$APP_DIR/filedialog32.dll" "$pfx/drive_c/windows/syswow64/adobe-filedialog.dll"
     # explorer.exe hands folder windows / "explorer /select,FILE" to it (patches/0013)
     install -m 755 "$APP_DIR/winereveal.exe" "$pfx/drive_c/windows/system32/winereveal.exe"
     for clsid in "${FILEDIALOG_CLSIDS[@]}"; do

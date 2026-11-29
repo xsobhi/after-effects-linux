@@ -1,0 +1,29 @@
+Subject: [PATCH] server: A named pipe wait ends with
+ STATUS_OBJECT_NAME_NOT_FOUND when the pipe goes away
+
+When the last instance of a named pipe was closed while a client waited for it in
+WaitNamedPipe, the wait was cancelled with STATUS_HANDLES_CLOSED (ERROR_HANDLES_CLOSED).
+For the client the pipe simply no longer exists, as when the wait starts after it is
+gone: .NET's NamedPipeClientStream.Connect tries again on ERROR_FILE_NOT_FOUND but throws
+on ERROR_HANDLES_CLOSED. The aescripts + aeplugins ZXP/UXP installer recreates its pipe
+between connections; its helper crashed in a loop and the installer never showed its
+window.
+---
+ server/named_pipe.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/server/named_pipe.c b/server/named_pipe.c
+index c88dc8b..4db445e 100644
+--- a/server/named_pipe.c
++++ b/server/named_pipe.c
+@@ -428,6 +428,10 @@ static void named_pipe_destroy( struct object *obj)
+ 
+     assert( list_empty( &pipe->listeners ) );
+     assert( !pipe->instances );
++    /* the last instance went away: for clients in WaitNamedPipe the pipe no longer exists
++     * (ERROR_FILE_NOT_FOUND, on which .NET's NamedPipeClientStream tries again; the
++     * ERROR_HANDLES_CLOSED of a cancelled wait made it throw: aescripts ZXP installer) */
++    async_wake_up( &pipe->waiters, STATUS_OBJECT_NAME_NOT_FOUND );
+     free_async_queue( &pipe->waiters );
+ }
+ 

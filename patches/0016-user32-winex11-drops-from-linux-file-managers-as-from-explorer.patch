@@ -1,0 +1,173 @@
+Subject: [PATCH 2/4] user32, winex11: Drops from Linux file managers reach
+ Windows drop targets as from Explorer
+
+A drop with a single XdndPosition (a quick drag from Nemo) never reached After Effects:
+the effect DragEnter returned was dropped, so Wine refused the drag and cancelled the drop.
+Also, as DoDragDrop does on its timer, follow DragEnter with DragOver (After Effects only
+looks at the dropped files in DragOver), pass Drop the effects the source allows instead
+of the target's last choice, Drop's key state without the released button, and the real
+modifier keys. Files dropped with XdndActionCopy are offered COPY|MOVE|LINK like
+Explorer does; the source is still told the action it asked for, so a file manager
+never deletes a file the application only imported.
+---
+ dlls/user32/clipboard.c  | 41 ++++++++++++++++++++++++++++++++++++----
+ dlls/winex11.drv/event.c | 28 ++++++++++++++++++++++++---
+ 2 files changed, 62 insertions(+), 7 deletions(-)
+
+diff --git a/dlls/user32/clipboard.c b/dlls/user32/clipboard.c
+index f2b6ac9..997353c 100644
+--- a/dlls/user32/clipboard.c
++++ b/dlls/user32/clipboard.c
+@@ -673,6 +673,7 @@ struct data_object
+     HWND target_hwnd; /* the last window the mouse was over */
+     POINT target_pos;
+     DWORD target_effect;
++    DWORD allowed_effect; /* the effects the drag source allows */
+     IDropTarget *drop_target;
+ 
+     struct format_entry *entries_end;
+@@ -1135,6 +1136,18 @@ static HWND window_accepting_files( HWND hwnd )
+     return hwnd;
+ }
+ 
++
++
++/* The modifier part of IDropTarget's grfKeyState, as DoDragDrop reports it */
++static DWORD drag_drop_modifiers(void)
++{
++    DWORD keys = 0;
++    if (NtUserGetAsyncKeyState( VK_SHIFT ) & 0x8000) keys |= MK_SHIFT;
++    if (NtUserGetAsyncKeyState( VK_CONTROL ) & 0x8000) keys |= MK_CONTROL;
++    if (NtUserGetAsyncKeyState( VK_MENU ) & 0x8000) keys |= MK_ALT;
++    return keys;
++}
++
+ BOOL drag_drop_enter( UINT entries_size, const struct format_entry *entries )
+ {
+     IDataObject *object, *previous;
+@@ -1172,6 +1185,7 @@ DWORD drag_drop_drag( HWND hwnd, POINT point, DWORD effect )
+ 
+     if (!(object = get_data_object( FALSE ))) return DROPEFFECT_NONE;
+     object->target_pos = point;
++    object->allowed_effect = effect;
+     hwnd = window_from_point_dnd( hwnd, object->target_pos );
+ 
+     if (!object->drop_target || object->target_hwnd != hwnd)
+@@ -1196,8 +1210,20 @@ DWORD drag_drop_drag( HWND hwnd, POINT point, DWORD effect )
+         {
+             DWORD effect_ignore = effect;
+             hr = IDropTarget_DragEnter( object->drop_target, &object->IDataObject_iface,
+-                                        MK_LBUTTON, pointl, &effect_ignore );
+-            if (hr == S_OK) TRACE( "the application accepted the drop (effect = %ld)\n", effect_ignore );
++                                        MK_LBUTTON | drag_drop_modifiers(), pointl, &effect_ignore );
++            if (hr == S_OK)
++            {
++                TRACE( "the application accepted the drop (effect = %ld)\n", effect_ignore );
++                object->target_effect = effect_ignore & effect;
++                /* DoDragDrop follows DragEnter with DragOver on its next timer tick, even when the
++                 * mouse doesn't move; the X source sends nothing until it moves. Some targets only
++                 * examine the data in DragOver (After Effects decides to import files there): a
++                 * quick drop with a single XdndPosition would do nothing. */
++                effect_ignore = effect;
++                hr = IDropTarget_DragOver( object->drop_target, MK_LBUTTON | drag_drop_modifiers(), pointl, &effect_ignore );
++                if (hr == S_OK) object->target_effect = effect_ignore;
++                else WARN( "IDropTarget_DragOver returned %#lx\n", hr );
++            }
+             else
+             {
+                 WARN( "IDropTarget_DragEnter returned %#lx\n", hr );
+@@ -1208,7 +1234,7 @@ DWORD drag_drop_drag( HWND hwnd, POINT point, DWORD effect )
+     }
+     else if (object->drop_target)
+     {
+-        hr = IDropTarget_DragOver( object->drop_target, MK_LBUTTON, pointl, &effect );
++        hr = IDropTarget_DragOver( object->drop_target, MK_LBUTTON | drag_drop_modifiers(), pointl, &effect );
+         if (hr == S_OK) object->target_effect = effect;
+         else WARN( "IDropTarget_DragOver returned %#lx\n", hr );
+     }
+@@ -1251,10 +1277,17 @@ DWORD drag_drop_drop( HWND hwnd )
+         POINTL pointl = {object->target_pos.x, object->target_pos.y};
+         HRESULT hr;
+ 
++        /* Like DoDragDrop, Drop gets the effects the source allows, not the one the target
++         * last chose: After Effects declines a drop that offers only DROPEFFECT_MOVE. */
++        effect = object->allowed_effect;
++        /* the button is up by now: DoDragDrop passes only the modifier keys */
++        TRACE( "Drop with allowed effects %#lx\n", effect );
+         hr = IDropTarget_Drop( object->drop_target, &object->IDataObject_iface,
+-                               MK_LBUTTON, pointl, &effect );
++                               drag_drop_modifiers(), pointl, &effect );
+         if (hr == S_OK)
+         {
++            if (effect & ~object->allowed_effect)
++                effect = (effect & object->allowed_effect) ? effect & object->allowed_effect : object->target_effect;
+             if (effect != DROPEFFECT_NONE)
+             {
+                 TRACE("drop succeeded\n");
+diff --git a/dlls/winex11.drv/event.c b/dlls/winex11.drv/event.c
+index 60f7cfd..3c0298e 100644
+--- a/dlls/winex11.drv/event.c
++++ b/dlls/winex11.drv/event.c
+@@ -1758,7 +1758,10 @@ static DWORD xdnd_action_to_drop_effect( long action )
+      * In X the given action is just a hint, and you can always
+      * XdndActionCopy and XdndActionPrivate, so be more permissive. */
+     if (action == x11drv_atom(XdndActionCopy))
+-        return DROPEFFECT_COPY;
++        /* What Windows Explorer offers for files. Applications pick their effect from it
++         * (After Effects imports with DROPEFFECT_MOVE); the source is still told it was a
++         * copy, see xdnd_reply_action. */
++        return DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+     else if (action == x11drv_atom(XdndActionMove))
+         return DROPEFFECT_MOVE | DROPEFFECT_COPY;
+     else if (action == x11drv_atom(XdndActionLink))
+@@ -1788,6 +1791,24 @@ static long drop_effect_to_xdnd_action( UINT effect )
+ }
+ 
+ 
++/* the action the source asked for in the last XdndPosition */
++static long xdnd_requested_action;
++
++/* The action to report to the source for an accepted drop: the one it asked for when the
++ * application's effect allows it (a Windows target never deletes the source data, so a
++ * reported move would make the Linux file manager delete a file that was only imported). */
++static long xdnd_reply_action( UINT effect )
++{
++    if (effect == DROPEFFECT_NONE) return None;
++    if (xdnd_requested_action == x11drv_atom(XdndActionCopy) ||
++        xdnd_requested_action == x11drv_atom(XdndActionLink))
++        return xdnd_requested_action;
++    if (xdnd_requested_action == x11drv_atom(XdndActionMove) && (effect & DROPEFFECT_MOVE))
++        return xdnd_requested_action;
++    if (effect & DROPEFFECT_COPY) return x11drv_atom(XdndActionCopy);
++    return drop_effect_to_xdnd_action( effect );
++}
++
+ static void handle_xdnd_position_event( HWND hwnd, XClientMessageEvent *event )
+ {
+     XClientMessageEvent e;
+@@ -1795,6 +1816,7 @@ static void handle_xdnd_position_event( HWND hwnd, XClientMessageEvent *event )
+     UINT effect;
+ 
+     point = root_to_virtual_screen( event->data.l[2] >> 16, event->data.l[2] & 0xFFFF );
++    xdnd_requested_action = event->data.l[4];
+     effect = xdnd_action_to_drop_effect( event->data.l[4] );
+     effect = drag_drop_drag( hwnd, point, effect );
+ 
+@@ -1814,7 +1836,7 @@ static void handle_xdnd_position_event( HWND hwnd, XClientMessageEvent *event )
+     e.data.l[1] = !!effect;
+     e.data.l[2] = 0; /* Empty Rect */
+     e.data.l[3] = 0; /* Empty Rect */
+-    e.data.l[4] = drop_effect_to_xdnd_action( effect );
++    e.data.l[4] = xdnd_reply_action( effect );
+     XSendEvent( event->display, event->data.l[0], False, NoEventMask, (XEvent *)&e );
+ }
+ 
+@@ -1835,7 +1857,7 @@ static void handle_xdnd_drop_event( HWND hwnd, XClientMessageEvent *event )
+     e.format = 32;
+     e.data.l[0] = event->window;
+     e.data.l[1] = !!effect;
+-    e.data.l[2] = drop_effect_to_xdnd_action( effect );
++    e.data.l[2] = xdnd_reply_action( effect );
+     XSendEvent( event->display, event->data.l[0], False, NoEventMask, (XEvent *)&e );
+ }
+ 

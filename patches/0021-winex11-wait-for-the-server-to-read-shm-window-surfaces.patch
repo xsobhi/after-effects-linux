@@ -1,0 +1,38 @@
+Subject: [PATCH] winex11: Wait for the server to read a window surface put
+ with MIT-SHM
+
+The X server copies shared-memory images when it processes the request, after
+the flush has returned. win32u blends layered child windows into the surface bits
+only for the duration of a flush and then puts the parent's pixels back, so the
+server often read half-restored rows: After Effects' panel drop zones tore and
+blinked while a panel was held. Application drawing right after a flush had the
+same race. XSync after the shared-memory put.
+---
+ dlls/winex11.drv/bitblt.c | 14 ++++++++++----
+ 1 file changed, 10 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/winex11.drv/bitblt.c b/dlls/winex11.drv/bitblt.c
+index ad3a863..53147ba 100644
+--- a/dlls/winex11.drv/bitblt.c
++++ b/dlls/winex11.drv/bitblt.c
+@@ -1866,10 +1866,16 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
+ #endif /* HAVE_LIBXSHAPE */
+     }
+ 
+-    if (!put_shm_image( ximage, &surface->image->shminfo, surface->window, surface->gc, &rect, dirty ))
+-        XPutImage( gdi_display, surface->window, surface->gc, ximage, dirty->left,
+-                   dirty->top, rect.left + dirty->left, rect.top + dirty->top,
+-                   dirty->right - dirty->left, dirty->bottom - dirty->top );
++    if (put_shm_image( ximage, &surface->image->shminfo, surface->window, surface->gc, &rect, dirty ))
++    {
++        /* the server reads the shared memory later: wait for it, the bits may change as soon
++         * as we return (win32u blends layered child windows into them only for this flush) */
++        XSync( gdi_display, False );
++        return TRUE;
++    }
++    XPutImage( gdi_display, surface->window, surface->gc, ximage, dirty->left,
++               dirty->top, rect.left + dirty->left, rect.top + dirty->top,
++               dirty->right - dirty->left, dirty->bottom - dirty->top );
+ 
+     XFlush( gdi_display );
+ 
