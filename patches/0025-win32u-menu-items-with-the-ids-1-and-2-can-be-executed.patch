@@ -1,0 +1,99 @@
+From 44624b2879709d2023f71397076f9f8228cd5a19 Mon Sep 17 00:00:00 2001
+From: xsobhi <59281574+xsobhi@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 14:55:46 +0200
+Subject: [PATCH] win32u: Menu items with the IDs -1 and -2 can be executed.
+
+track_menu() told an executed item from "nothing chosen" (-1) and "opened a submenu"
+(-2) by the returned ID, so choosing an item whose ID is one of those did nothing and
+left the menu open. After Effects gives its panel menu items negative IDs; "Undock
+Panel" is -1. Remember that an item was executed instead.
+---
+ dlls/win32u/menu.c | 23 ++++++++++++++++-------
+ 1 file changed, 16 insertions(+), 7 deletions(-)
+
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+index c04d941..f563e0b 100644
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -100,6 +100,8 @@ typedef struct
+     HMENU  hTopMenu;     /* initial menu */
+     HWND   hOwnerWnd;    /* where notifications are sent */
+     POINT  pt;
++    BOOL   executed;     /* an item was executed: executed_id is its ID (any value, also -1 or -2) */
++    UINT   executed_id;
+ } MTRACKER;
+ 
+ /* maximum allowed depth of any branch in the menu tree.
+@@ -3460,6 +3462,9 @@ static INT exec_focused_item( MTRACKER *pmt, HMENU handle, UINT flags )
+     if ((item->fState & (MF_GRAYED | MF_DISABLED)) || (item->fType & MF_SEPARATOR))
+         return -1;
+ 
++    pmt->executed = TRUE;
++    pmt->executed_id = item->wID;
++
+     /* If TPM_RETURNCMD is set you return the id, but
+        do not send a message to the owner */
+     if (!(flags & TPM_RETURNCMD))
+@@ -3574,9 +3579,10 @@ static INT menu_button_up( MTRACKER *pmt, HMENU pt_menu, UINT flags )
+ 
+             if (!(ptmenu->items[pos].fType & MF_POPUP))
+             {
+-                INT executedMenuId = exec_focused_item( pmt, pt_menu, flags );
+-                if (executedMenuId == -1 || executedMenuId == -2) return -1;
+-                return executedMenuId;
++                /* IDs of executed items are not told apart by value: After Effects gives
++                 * its panel menu items negative IDs, "Undock Panel" is -1 */
++                exec_focused_item( pmt, pt_menu, flags );
++                return pmt->executed ? pmt->executed_id : -1;
+             }
+ 
+             /* If we are dealing with the menu bar and this is a click on an
+@@ -4074,6 +4080,8 @@ static BOOL track_menu( HMENU hmenu, UINT flags, int x, int y, HWND hwnd, const
+     MSG msg;
+ 
+     mt.trackFlags = 0;
++    mt.executed = FALSE;
++    mt.executed_id = 0;
+     mt.hCurrentMenu = hmenu;
+     mt.hTopMenu = hmenu;
+     mt.hOwnerWnd = get_full_window_handle( hwnd );
+@@ -4185,7 +4193,7 @@ static BOOL track_menu( HMENU hmenu, UINT flags, int x, int y, HWND hwnd, const
+ 
+                         /* End the loop if executed_menu_id is an item ID
+                          * or if the job was done (executed_menu_id = 0). */
+-                        exit_menu = remove = executed_menu_id != -1;
++                        exit_menu = remove = executed_menu_id != -1 || mt.executed;
+                     }
+                     else
+                         /* No menu was selected by the mouse. If the function was called by
+@@ -4273,7 +4281,7 @@ static BOOL track_menu( HMENU hmenu, UINT flags, int x, int y, HWND hwnd, const
+                     if (msg.wParam == '\r' || msg.wParam == ' ')
+                     {
+                         executed_menu_id = exec_focused_item( &mt, mt.hCurrentMenu, flags );
+-                        exit_menu = executed_menu_id != -2;
++                        exit_menu = mt.executed || executed_menu_id != -2;
+                         break;
+                     }
+ 
+@@ -4288,7 +4296,7 @@ static BOOL track_menu( HMENU hmenu, UINT flags, int x, int y, HWND hwnd, const
+                     {
+                         select_item( mt.hOwnerWnd, mt.hCurrentMenu, pos, TRUE, 0 );
+                         executed_menu_id = exec_focused_item( &mt,mt.hCurrentMenu, flags );
+-                        exit_menu = executed_menu_id != -2;
++                        exit_menu = mt.executed || executed_menu_id != -2;
+                     }
+                 }
+                 break;
+@@ -4340,7 +4348,8 @@ static BOOL track_menu( HMENU hmenu, UINT flags, int x, int y, HWND hwnd, const
+     RtlSetLastWin32Error( ERROR_SUCCESS );
+     /* The return value is only used by NtUserTrackPopupMenuEx */
+     if (!(flags & TPM_RETURNCMD)) return TRUE;
+-    if (executed_menu_id == -1) executed_menu_id = 0;
++    if (mt.executed) executed_menu_id = mt.executed_id;
++    else if (executed_menu_id == -1) executed_menu_id = 0;
+     return executed_menu_id;
+ }
+ 
+-- 
+2.43.0
+
