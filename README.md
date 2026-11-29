@@ -181,6 +181,23 @@ Linux folders, so everything goes where it does on Windows:
 
 `<prefix>` is the folder you chose in the installer (default `~/.local/share/adobe-wine/prefix`).
 
+## Moving to another computer
+
+`tools/make-bundle.sh` packs the whole setup into one file: the Wine prefix with the Adobe
+apps, plugins, scripts and settings, the patched Wine runner, this repository, the
+[Preset Browser](https://github.com/xsobhi/ae-preset-browser) and, if you want, a folder of
+preset packs. Close the Adobe apps first; the disk cache is left out.
+
+```sh
+tools/make-bundle.sh /media/usb/AE-Linux-Everything.run --presets "/path/to/Motion Bro"
+```
+
+On the other computer, double-click the file (it opens a terminal) or run
+`bash AE-Linux-Everything.run`. It unpacks everything, rewrites paths that named the old home
+or preset folder, installs the missing system packages and runs both installers; it works
+offline. Options: `--prefix DIR` (default `~/Wine`), `--presets DIR` (default `~/AE Presets`).
+The file holds your Adobe installation and paid packs: keep it private.
+
 ## Commands
 
 ```
