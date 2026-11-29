@@ -5,7 +5,7 @@
 #
 # Puts back on this computer what the bundle was made from: the Wine prefix with the Adobe
 # apps, plugins and settings, the patched Wine runner, the after-effects-linux tools (menu
-# entries, file associations, desktop integration), the Preset Browser panel and the preset
+# entries, file associations, desktop integration), the Sobhi Presets Browser panel and the preset
 # packs, then runs both installers. Works offline. Paths that named the old home folder or
 # the old preset folder are rewritten for this one.
 set -euo pipefail
@@ -49,7 +49,7 @@ done
 share=${XDG_DATA_HOME:-$HOME/.local/share}
 runner=$share/adobe-wine/runner
 tools=$HOME/after-effects-linux
-browser=$HOME/ae-preset-browser
+browser=$HOME/sobhi-presets-browser
 
 cat <<EOF
 
@@ -58,7 +58,7 @@ cat <<EOF
   Wine prefix (Adobe apps, plugins, settings)  -> $prefix
   Patched Wine runner                           -> $runner
   after-effects-linux tools                     -> $tools
-  Preset Browser panel                          -> $browser
+  Sobhi Presets Browser panel                   -> $browser
   Preset packs                                  -> $presets/$PRESETS_NAME
 
   Anything already at these places is kept, renamed with a .old-DATE ending.
@@ -121,7 +121,7 @@ def rewrite(path, pairs):
             f.write(new)
         print('  updated', path)
 
-# the preset packs moved: the Preset Browser's library list and index (Linux and Windows paths)
+# the preset packs moved: the Sobhi Presets Browser's library list and index (Linux and Windows paths)
 data = os.path.join(prefix, 'drive_c/users')
 pairs = [(old_presets, new_presets), (win(old_presets), win(new_presets))]
 for name in ('libraries.txt', 'index.tsv'):
@@ -139,7 +139,7 @@ PY
 say "Installing the After Effects on Linux tools (system packages, menus, the Wine fixes)"
 (cd "$tools" && bash ./install.sh --prefix "$prefix") || die "install.sh failed (see above); run it again with: cd $tools && ./install.sh --prefix $prefix"
 
-say "Installing the Preset Browser panel"
+say "Installing the Sobhi Presets Browser panel"
 need=()
 command -v ffmpegthumbnailer >/dev/null || need+=(ffmpegthumbnailer)
 python3 -c "import gi; gi.require_version('Gtk', '3.0'); gi.require_version('Gst', '1.0'); import cairo" 2>/dev/null ||
@@ -147,12 +147,12 @@ python3 -c "import gi; gi.require_version('Gtk', '3.0'); gi.require_version('Gst
 gst-inspect-1.0 gtksink >/dev/null 2>&1 || need+=(gstreamer1.0-gtk3)
 gst-inspect-1.0 avdec_h264 >/dev/null 2>&1 || need+=(gstreamer1.0-libav)
 ((${#need[@]})) && { sudo apt-get install -y "${need[@]}" || echo "  could not install: ${need[*]} (hover videos need them)"; }
-(cd "$browser" && bash ./install.sh "$prefix") || die "the Preset Browser installer failed"
+(cd "$browser" && bash ./install.sh "$prefix") || die "the Sobhi Presets Browser installer failed"
 
 say "Done"
 cat <<EOF
-  Start After Effects from the applications menu. The Preset Browser is under
-  Window > PresetBrowser.jsx; your packs are in $presets/$PRESETS_NAME.
+  Start After Effects from the applications menu. The Sobhi Presets Browser is under
+  Window > Sobhi Presets Browser.jsx; your packs are in $presets/$PRESETS_NAME.
   The disk cache was left out of the bundle: After Effects fills it again as you work.
 EOF
 [[ -n "${AE_BUNDLE_TERMINAL:-}" ]] && read -rp "  Press Enter to close. "

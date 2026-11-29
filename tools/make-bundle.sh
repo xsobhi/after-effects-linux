@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Make an "everything" installer to move this After Effects setup to another computer:
 # one file with the Wine prefix (Adobe apps, plugins, scripts, settings), the patched Wine
-# runner, this repository, the Preset Browser and a folder of preset packs. On the other
+# runner, this repository, the Sobhi Presets Browser and a folder of preset packs. On the other
 # computer:  bash AE-Linux-Everything.run   (tools/bundle-installer.sh is its first part).
 #
 #   tools/make-bundle.sh OUT.run [--prefix DIR] [--presets DIR] [--preset-browser DIR]
 #
-# Defaults: the prefix from ~/.config/adobe-wine/config, no presets, ~/ae-preset-browser.
+# Defaults: the prefix from ~/.config/adobe-wine/config, no presets, ~/sobhi-presets-browser.
 # The disk cache (AppData/Local/Temp) and prefix backups are left out. The result is
 # private: it holds your Adobe installation and paid packs, so keep it off public places.
 # Compression uses zstd with JOBS threads (default 2), at low CPU and disk priority.
@@ -21,7 +21,7 @@ prefix=${prefix:-$HOME/Wine}
 runner=$(sed -n 's/^ADOBE_WINE_RUNNER_DIR=//p' "${XDG_CONFIG_HOME:-$HOME/.config}/adobe-wine/config" 2>/dev/null | tr -d "'\"")
 runner=${runner:-${XDG_DATA_HOME:-$HOME/.local/share}/adobe-wine/runner}
 presets=
-browser=$HOME/ae-preset-browser
+browser=$HOME/sobhi-presets-browser
 while (($#)); do
     case $1 in
         --prefix) prefix=$(readlink -f "$2"); shift ;;
