@@ -43,6 +43,20 @@ Fixes (source-level descriptions in patches/*.patch):
   explorer folder windows and /select,FILE open in the Linux file manager (winereveal.exe).
   opencl  the OpenCL bridge is replaced by one built with OpenCL (src/opencl), so programs
           see the system's OpenCL devices (Proton's has none).
+
+The 64-bit winex11.so, win32u.so/.dll, user32.dll, winevulkan.so/.dll, vulkan-1.dll,
+comdlg32.dll and wineserver are not binary-patched
+any more: they are replaced by the same Wine source built with all of patches/
+(src/wine/build.sh, prebuilt/wine/), which also brings fixes too large for binary patches:
+  pipes   a client waiting for a named pipe that goes away gets "not found", as on Windows
+          (.NET retries; the ZXP installer's helper crashed in a loop and no window opened).
+  dnd     drops from Linux file managers reach After Effects (Explorer-like effects,
+          DragOver after DragEnter, Drop gets the allowed effects and the released keys).
+  layered layered child windows are blended over their parent (panel drop zones were
+          opaque white and blue while dragging a panel).
+  winex11 windows lay themselves out while they are being resized (not only once the mouse
+          button is released); owned windows with a maximize box can be maximized from
+          the title bar under Muffin/Mutter.
 """
 import hashlib
 import os
@@ -158,6 +172,31 @@ PATCHES = {
 }
 HERE = os.path.dirname(os.path.abspath(__file__))
 
+# Modules replaced by prebuilt/wine/ (src/wine/build.sh): installed over the file Proton
+# ships, or over one this project binary-patched before (the patches are undone to check).
+PREBUILT_WINE = {
+    'lib/wine/x86_64-unix/winex11.so': 'winex11.so',
+    'lib/wine/x86_64-unix/win32u.so': 'win32u.so',
+    'lib/wine/x86_64-windows/win32u.dll': 'win32u.dll',
+    'lib/wine/x86_64-windows/user32.dll': 'user32.dll',
+    'bin/wineserver': 'wineserver',
+    # the Vulkan bridge shares structures generated from the Vulkan registry with win32u.so:
+    # Proton's own copies next to the rebuilt win32u.so found no GPU (DXVK: no adapters)
+    'lib/wine/x86_64-unix/winevulkan.so': 'winevulkan.so',
+    'lib/wine/x86_64-windows/winevulkan.dll': 'winevulkan.dll',
+    'lib/wine/x86_64-windows/vulkan-1.dll': 'vulkan-1.dll',
+    'lib/wine/x86_64-windows/comdlg32.dll': 'comdlg32.dll',
+}
+PREBUILT_MANIFEST = '.adobe-wine-prebuilt.sha256'
+UNPATCHED = {  # files of the pinned runner that were never binary-patched
+    'lib/wine/x86_64-windows/win32u.dll': '289bdae425e71d20de49175984595481ae6d15d19c6e2735abd717c83b599c4c',
+    'lib/wine/x86_64-windows/user32.dll': '5c4fd5e68eb751486b6acf3f506d106c92a0d6dd7d5dd3f5310bec7d247f5598',
+    'lib/wine/x86_64-unix/winevulkan.so': 'bc6bc0dbb736b15b1d6d700c7a14d128de9b600bed99f73b8100145957e371b9',
+    'lib/wine/x86_64-windows/winevulkan.dll': 'c16ddc0f84af95ccec3fdd6edb76e33228715f319031e74d02659e746211684b',
+    'lib/wine/x86_64-windows/vulkan-1.dll': 'b522dea29975d1813143b71f6800d0b504fffea6b4347a6fdb8385106a7373f4',
+    'lib/wine/x86_64-windows/comdlg32.dll': '5c1c27e46e9c8c8b4e6a815f81fe544f8adea95f410385b6f7279e3660a1acbb',
+}
+
 
 def patch_file(path, original_sha, patches):
     with open(path, 'rb') as f:
@@ -181,6 +220,50 @@ def patch_file(path, original_sha, patches):
     os.chmod(tmp, 0o755)                    # the new file replaces the old one: keep it executable
     os.replace(tmp, path)
     return f'patched ({len(patches)} changes)'
+
+
+def is_pinned_build(path, rel):
+    """The file is the pinned runner's, possibly with this project's binary patches."""
+    with open(path, 'rb') as f:
+        data = bytearray(f.read())
+    if rel not in PATCHES:
+        return hashlib.sha256(data).hexdigest() == UNPATCHED[rel]
+    original_sha, patches = PATCHES[rel]
+    for offset, old, new, *older in patches:
+        for value in [new] + (older[0] if older else []):
+            if data[offset:offset + len(bytes.fromhex(value))] == bytes.fromhex(value):
+                data[offset:offset + len(bytes.fromhex(value))] = bytes.fromhex(old)
+    return hashlib.sha256(data).hexdigest() == original_sha
+
+
+def installed_prebuilt(files):
+    """SHA-256 of every module this project installed from prebuilt/wine/ into the runner."""
+    try:
+        with open(os.path.join(files, PREBUILT_MANIFEST)) as f:
+            return set(f.read().split())
+    except OSError:
+        return set()
+
+
+def install_prebuilt_wine(files, rel, name):
+    dst = os.path.join(files, rel)
+    src = os.path.join(HERE, '..', 'prebuilt', 'wine', name)
+    new = sha256(src)
+    installed = installed_prebuilt(files)
+    if sha256(dst) == new:
+        result = 'already replaced'
+    elif sha256(dst) not in installed and not is_pinned_build(dst, rel):
+        raise SystemExit(f'{dst}: unexpected build (need Proton {RUNNER}); not replacing')
+    else:
+        os.chmod(dst, 0o755)
+        shutil.copyfile(src, dst + '.tmp')
+        os.chmod(dst + '.tmp', 0o755)
+        os.replace(dst + '.tmp', dst)
+        result = 'replaced by the build from source (prebuilt/wine)'
+    if new not in installed:  # an older prebuilt build may be replaced by a newer one
+        with open(os.path.join(files, PREBUILT_MANIFEST), 'a') as f:
+            f.write(new + '\n')
+    return result
 
 
 def install_gecko_prefs(files):
@@ -223,7 +306,10 @@ def install_opencl(files):
 
 def main(files):
     for rel, (sha, patches) in PATCHES.items():
-        print(f'  {rel}: {patch_file(os.path.join(files, rel), sha, patches)}')
+        if rel not in PREBUILT_WINE:
+            print(f'  {rel}: {patch_file(os.path.join(files, rel), sha, patches)}')
+    for rel, name in PREBUILT_WINE.items():
+        print(f'  {rel}: {install_prebuilt_wine(files, rel, name)}')
     print(f'  lib/wine/x86_64-unix/opencl.so: {install_opencl(files)}')
     install_gecko_prefs(files)
 

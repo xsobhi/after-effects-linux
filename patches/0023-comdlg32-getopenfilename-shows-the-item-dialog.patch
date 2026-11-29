@@ -1,0 +1,326 @@
+Subject: [PATCH] comdlg32: GetOpenFileNameW/GetSaveFileNameW show the common
+ item dialog
+
+Since Windows Vista, GetOpenFileName and GetSaveFileName without hooks or custom
+templates show the common item dialog (IFileOpenDialog/IFileSaveDialog). Do the same,
+mapping the filters, title, initial folder and file name, default extension, flags and
+multiple selection, and filling OPENFILENAMEW from the result as before. Where another
+implementation serves CLSID_FileOpenDialog (the desktop's file chooser in the Adobe
+prefix), programs using the old API get it too: After Effects' CEP extensions (MotionBro
+asking for its .list file) showed Wine's Windows 95-style dialog.
+---
+ dlls/comdlg32/Makefile.in   |   1 +
+ dlls/comdlg32/cdlg.h        |   3 +
+ dlls/comdlg32/filedlg.c     |   4 +
+ dlls/comdlg32/ofn_itemdlg.c | 252 ++++++++++++++++++++++++++++++++++++
+ 4 files changed, 260 insertions(+)
+ create mode 100644 dlls/comdlg32/ofn_itemdlg.c
+
+diff --git a/dlls/comdlg32/Makefile.in b/dlls/comdlg32/Makefile.in
+index c298c08..ed729a4 100644
+--- a/dlls/comdlg32/Makefile.in
++++ b/dlls/comdlg32/Makefile.in
+@@ -15,6 +15,7 @@ SOURCES = \
+ 	finddlg.c \
+ 	fontdlg.c \
+ 	itemdlg.c \
++	ofn_itemdlg.c \
+ 	pd32_collate.svg \
+ 	pd32_landscape.svg \
+ 	pd32_nocollate.svg \
+diff --git a/dlls/comdlg32/cdlg.h b/dlls/comdlg32/cdlg.h
+index 79c951d..df0f0a7 100644
+--- a/dlls/comdlg32/cdlg.h
++++ b/dlls/comdlg32/cdlg.h
+@@ -31,6 +31,9 @@ extern HANDLE COMDLG32_hActCtx;
+ 
+ void	COMDLG32_SetCommDlgExtendedError(DWORD err);
+ 
++/* ofn_itemdlg.c: GetOpen/SaveFileNameW through IFileDialog; TRUE when it was shown */
++BOOL item_dialog_for_ofn( OPENFILENAMEW *ofn, BOOL save, BOOL *result );
++
+ /* Find/Replace local definitions */
+ 
+ #define FR_WINE_UNICODE		0x80000000
+diff --git a/dlls/comdlg32/filedlg.c b/dlls/comdlg32/filedlg.c
+index 9d57375..7adaf54 100644
+--- a/dlls/comdlg32/filedlg.c
++++ b/dlls/comdlg32/filedlg.c
+@@ -4183,7 +4183,9 @@ BOOL WINAPI GetOpenFileNameW(OPENFILENAMEW *ofn)
+     else
+     {
+         FileOpenDlgInfos info;
++        BOOL result;
+ 
++        if (item_dialog_for_ofn( ofn, FALSE, &result )) return result;
+         init_filedlg_infoW(ofn, &info);
+         return GetFileDialog95(&info, OPEN_DIALOG);
+     }
+@@ -4243,7 +4245,9 @@ BOOL WINAPI GetSaveFileNameW(
+     else
+     {
+         FileOpenDlgInfos info;
++        BOOL result;
+ 
++        if (item_dialog_for_ofn( ofn, TRUE, &result )) return result;
+         init_filedlg_infoW(ofn, &info);
+         return GetFileDialog95(&info, SAVE_DIALOG);
+     }
+diff --git a/dlls/comdlg32/ofn_itemdlg.c b/dlls/comdlg32/ofn_itemdlg.c
+new file mode 100644
+index 0000000..4b6a061
+--- /dev/null
++++ b/dlls/comdlg32/ofn_itemdlg.c
+@@ -0,0 +1,252 @@
++/*
++ * GetOpenFileNameW / GetSaveFileNameW through the common item dialog
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#define COBJMACROS
++#include <stdlib.h>
++#include <stdarg.h>
++
++#include "windef.h"
++#include "winbase.h"
++#include "winnls.h"
++#include "wingdi.h"
++#include "winuser.h"
++#include "commdlg.h"
++#include "cderr.h"
++#include "shlobj.h"
++#include "shobjidl.h"
++#include "cdlg.h"
++
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(commdlg);
++/* Since Windows Vista, GetOpenFileName/GetSaveFileName without hooks or templates show
++ * the common item dialog. Do the same: where CLSID_FileOpenDialog is served by another
++ * implementation (the Linux file chooser in the Adobe prefix), programs calling the old
++ * API (After Effects' CEP extensions: MotionBro's "Select the .list file") get it too. */
++static BOOL item_dialog_filters( const WCHAR *filter, COMDLG_FILTERSPEC **specs, UINT *count )
++{
++    const WCHAR *p;
++    UINT n = 0;
++
++    *specs = NULL;
++    *count = 0;
++    if (!filter) return TRUE;
++    for (p = filter; *p; p += wcslen( p ) + 1) n++;
++    if (!(*specs = calloc( n / 2 + 1, sizeof(**specs) ))) return FALSE;
++    for (p = filter; *p && p[wcslen( p ) + 1]; )
++    {
++        (*specs)[*count].pszName = p;
++        p += wcslen( p ) + 1;
++        (*specs)[*count].pszSpec = p;
++        p += wcslen( p ) + 1;
++        (*count)++;
++    }
++    return TRUE;
++}
++
++static WCHAR *item_path( IShellItem *item )
++{
++    WCHAR *path = NULL;
++    if (FAILED(IShellItem_GetDisplayName( item, SIGDN_FILESYSPATH, &path ))) return NULL;
++    return path;
++}
++
++static void item_dialog_set_offsets( OPENFILENAMEW *ofn, const WCHAR *path )
++{
++    const WCHAR *name = wcsrchr( path, '\\' ), *ext;
++
++    name = name ? name + 1 : path;
++    ofn->nFileOffset = name - path;
++    ext = wcsrchr( name, '.' );
++    ofn->nFileExtension = ext ? ext + 1 - path : 0;
++    if (ofn->lpstrFileTitle && ofn->nMaxFileTitle) lstrcpynW( ofn->lpstrFileTitle, name, ofn->nMaxFileTitle );
++}
++
++static BOOL item_dialog_results( OPENFILENAMEW *ofn, IFileDialog *dialog, BOOL save )
++{
++    IShellItemArray *items = NULL;
++    IFileOpenDialog *open;
++    DWORD count = 0, i, len, needed;
++    WCHAR *path, *dir = NULL;
++    IShellItem *item;
++    BOOL ret = FALSE;
++
++    if (!save && (ofn->Flags & OFN_ALLOWMULTISELECT) &&
++        SUCCEEDED(IFileDialog_QueryInterface( dialog, &IID_IFileOpenDialog, (void **)&open )))
++    {
++        if (FAILED(IFileOpenDialog_GetResults( open, &items ))) items = NULL;
++        IFileOpenDialog_Release( open );
++        if (items) IShellItemArray_GetCount( items, &count );
++    }
++
++    if (count > 1)
++    {
++        /* "dir\0name1\0name2\0\0" */
++        if (FAILED(IShellItemArray_GetItemAt( items, 0, &item ))) goto done;
++        path = item_path( item );
++        IShellItem_Release( item );
++        if (!path) goto done;
++        len = wcsrchr( path, '\\' ) ? wcsrchr( path, '\\' ) - path : 0;
++        dir = malloc( (len + 1) * sizeof(WCHAR) );
++        memcpy( dir, path, len * sizeof(WCHAR) );
++        dir[len] = 0;
++        CoTaskMemFree( path );
++        needed = len + 1 + 1;
++        for (i = 0; i < count; i++)
++        {
++            if (FAILED(IShellItemArray_GetItemAt( items, i, &item ))) goto done;
++            if ((path = item_path( item ))) { needed += wcslen( path + len + 1 ) + 1; CoTaskMemFree( path ); }
++            IShellItem_Release( item );
++        }
++        if (needed > ofn->nMaxFile)
++        {
++            if (ofn->nMaxFile >= 2) *(WORD *)ofn->lpstrFile = needed;
++            COMDLG32_SetCommDlgExtendedError( FNERR_BUFFERTOOSMALL );
++            goto done;
++        }
++        wcscpy( ofn->lpstrFile, dir );
++        ofn->nFileOffset = len + 1;
++        ofn->nFileExtension = 0;
++        len++;
++        for (i = 0; i < count; i++)
++        {
++            if (FAILED(IShellItemArray_GetItemAt( items, i, &item ))) goto done;
++            if ((path = item_path( item )))
++            {
++                wcscpy( ofn->lpstrFile + len, path + wcslen( dir ) + 1 );
++                len += wcslen( ofn->lpstrFile + len ) + 1;
++                CoTaskMemFree( path );
++            }
++            IShellItem_Release( item );
++        }
++        ofn->lpstrFile[len] = 0;
++        ret = TRUE;
++    }
++    else
++    {
++        if (FAILED(IFileDialog_GetResult( dialog, &item ))) goto done;
++        path = item_path( item );
++        IShellItem_Release( item );
++        if (!path) goto done;
++        if (wcslen( path ) + 1 + ((ofn->Flags & OFN_ALLOWMULTISELECT) ? 1 : 0) > ofn->nMaxFile)
++        {
++            if (ofn->nMaxFile >= 2) *(WORD *)ofn->lpstrFile = wcslen( path ) + 2;
++            COMDLG32_SetCommDlgExtendedError( FNERR_BUFFERTOOSMALL );
++            CoTaskMemFree( path );
++            goto done;
++        }
++        wcscpy( ofn->lpstrFile, path );
++        if (ofn->Flags & OFN_ALLOWMULTISELECT) ofn->lpstrFile[wcslen( path ) + 1] = 0;
++        item_dialog_set_offsets( ofn, path );
++        CoTaskMemFree( path );
++        ret = TRUE;
++    }
++    if (ret)
++    {
++        UINT index;
++        if (SUCCEEDED(IFileDialog_GetFileTypeIndex( dialog, &index )) && index) ofn->nFilterIndex = index;
++        COMDLG32_SetCommDlgExtendedError( 0 );
++    }
++
++done:
++    free( dir );
++    if (items) IShellItemArray_Release( items );
++    return ret;
++}
++
++/* returns TRUE when the item dialog was shown; *result is what GetOpen/SaveFileName returns */
++BOOL item_dialog_for_ofn( OPENFILENAMEW *ofn, BOOL save, BOOL *result )
++{
++    FILEOPENDIALOGOPTIONS options;
++    COMDLG_FILTERSPEC *specs;
++    IFileDialog *dialog;
++    IShellItem *folder;
++    UINT count;
++    HRESULT hr, init;
++    WCHAR *initial = NULL, *name;
++
++    if (ofn->Flags & (OFN_ENABLEHOOK | OFN_ENABLETEMPLATE | OFN_ENABLETEMPLATEHANDLE)) return FALSE;
++    if (ofn->lStructSize < sizeof(OPENFILENAMEW)) return FALSE;
++
++    init = CoInitializeEx( NULL, COINIT_APARTMENTTHREADED );
++    hr = CoCreateInstance( save ? &CLSID_FileSaveDialog : &CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER,
++                           &IID_IFileDialog, (void **)&dialog );
++    if (FAILED(hr))
++    {
++        if (SUCCEEDED(init)) CoUninitialize();
++        return FALSE;
++    }
++
++    if (SUCCEEDED(IFileDialog_GetOptions( dialog, &options )))
++    {
++        if (ofn->Flags & OFN_ALLOWMULTISELECT && !save) options |= FOS_ALLOWMULTISELECT;
++        if (ofn->Flags & OFN_FILEMUSTEXIST) options |= FOS_FILEMUSTEXIST;
++        if (ofn->Flags & OFN_PATHMUSTEXIST) options |= FOS_PATHMUSTEXIST;
++        if (ofn->Flags & OFN_OVERWRITEPROMPT) options |= FOS_OVERWRITEPROMPT; else if (save) options &= ~FOS_OVERWRITEPROMPT;
++        if (ofn->Flags & OFN_NOCHANGEDIR) options |= FOS_NOCHANGEDIR;
++        if (ofn->Flags & OFN_NODEREFERENCELINKS) options |= FOS_NODEREFERENCELINKS;
++        if (ofn->Flags & OFN_DONTADDTORECENT) options |= FOS_DONTADDTORECENT;
++        if (ofn->Flags & OFN_FORCESHOWHIDDEN) options |= FOS_FORCESHOWHIDDEN;
++        IFileDialog_SetOptions( dialog, options );
++    }
++    if (item_dialog_filters( ofn->lpstrFilter, &specs, &count ) && count)
++    {
++        IFileDialog_SetFileTypes( dialog, count, specs );
++        if (ofn->nFilterIndex >= 1 && ofn->nFilterIndex <= count) IFileDialog_SetFileTypeIndex( dialog, ofn->nFilterIndex );
++    }
++    if (ofn->lpstrTitle) IFileDialog_SetTitle( dialog, ofn->lpstrTitle );
++    if (ofn->lpstrDefExt) IFileDialog_SetDefaultExtension( dialog, ofn->lpstrDefExt );
++
++    /* an initial file name, possibly with a folder */
++    if (ofn->lpstrFile && ofn->lpstrFile[0] && (initial = wcsdup( ofn->lpstrFile )))
++    {
++        if ((name = wcsrchr( initial, '\\' )))
++        {
++            *name++ = 0;
++            if (SUCCEEDED(SHCreateItemFromParsingName( initial, NULL, &IID_IShellItem, (void **)&folder )))
++            {
++                IFileDialog_SetFolder( dialog, folder );
++                IShellItem_Release( folder );
++            }
++        }
++        else name = initial;
++        if (*name) IFileDialog_SetFileName( dialog, name );
++    }
++    if ((!initial || !wcschr( ofn->lpstrFile, '\\' )) && ofn->lpstrInitialDir && ofn->lpstrInitialDir[0] &&
++        SUCCEEDED(SHCreateItemFromParsingName( ofn->lpstrInitialDir, NULL, &IID_IShellItem, (void **)&folder )))
++    {
++        IFileDialog_SetFolder( dialog, folder );
++        IShellItem_Release( folder );
++    }
++
++    TRACE( "showing the item dialog for %s\n", save ? "GetSaveFileName" : "GetOpenFileName" );
++    hr = IFileDialog_Show( dialog, ofn->hwndOwner );
++    if (SUCCEEDED(hr)) *result = item_dialog_results( ofn, dialog, save );
++    else
++    {
++        *result = FALSE;
++        COMDLG32_SetCommDlgExtendedError( 0 );  /* cancelled */
++    }
++
++    free( initial );
++    free( specs );
++    IFileDialog_Release( dialog );
++    if (SUCCEEDED(init)) CoUninitialize();
++    return TRUE;
++}
++

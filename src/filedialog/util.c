@@ -46,7 +46,7 @@ const char *fd_guid(REFGUID g)
 
 typedef char *(CDECL *unix_name_fn)(const WCHAR *dos);
 typedef WCHAR *(CDECL *dos_name_fn)(const char *unix_path);
-typedef NTSTATUS (CDECL *spawn_fn)(char *const argv[], int wait);
+typedef NTSTATUS (WINAPI *spawn_fn)(char *const argv[], int wait);   /* ntdll.spec: stdcall */
 
 WCHAR *fd_strdup(const WCHAR *s)
 {

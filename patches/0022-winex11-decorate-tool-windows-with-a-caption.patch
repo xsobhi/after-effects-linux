@@ -1,0 +1,28 @@
+Subject: [PATCH 1/2] winex11: The window manager decorates tool windows that
+ have a caption
+
+Floating panels and plugin windows (WS_EX_TOOLWINDOW with WS_CAPTION, e.g. After
+Effects' floating extension panels) were left undecorated by the window manager and
+Wine drew a Windows-style caption and border inside them, unlike every other window on
+the desktop. They now get the desktop's title bar like captioned windows do; tool
+windows without a caption (popups, tooltips, menus) stay undecorated.
+---
+ dlls/winex11.drv/window.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 0ae1863..c983a7b 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -534,7 +534,10 @@ static unsigned long get_mwm_decorations_for_style( DWORD style, DWORD ex_style
+ {
+     unsigned long ret = 0;
+ 
+-    if (ex_style & WS_EX_TOOLWINDOW) return 0;
++    /* Tool windows with a caption (floating panels, plugin windows) get the desktop's own
++     * title bar too: Wine drew a Windows-style frame inside them that matched nothing on
++     * the desktop. Captionless tool windows (popups, tooltips) stay undecorated below. */
++    if ((ex_style & WS_EX_TOOLWINDOW) && (style & WS_CAPTION) != WS_CAPTION) return 0;
+     if (ex_style & WS_EX_LAYERED) return 0;
+ 
+     if ((style & WS_CAPTION) == WS_CAPTION)

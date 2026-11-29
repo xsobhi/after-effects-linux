@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import shlex
 import struct
 import subprocess
 import sys
@@ -190,6 +191,180 @@ def install(app, made, new_apps):
     print(f"  {app['folder']}: menu entry" + (' + desktop shortcut' if on_desktop else '') + f' + {script}')
 
 
+LNK_FLAGS_IDLIST, LNK_FLAGS_LINKINFO, LNK_UNICODE = 0x1, 0x2, 0x80
+LNK_STRINGS = [(0x4, 'name'), (0x8, 'relative'), (0x10, 'workdir'), (0x20, 'args'), (0x40, 'icon')]
+# Start Menu shortcuts that are not programs to start from the Linux menu
+SKIP_LNK = re.compile(r'uninstall|remove|help|readme|read me|documentation|manual|website|web site|'
+                      r'license|licence|release notes|what.s new|support|register', re.I)
+PROGRAM_PREFIX = 'adobe-wine-program-'   # menu entries made from Start Menu shortcuts
+# Programs built on Chromium Embedded (CefSharp: aescripts + aeplugins, ZXP installer) render
+# in software: through DXVK on the NVIDIA GPU their pages lagged and clicks landed off target.
+# CEF reads these switches from the program's command line.
+CEF_ARGS = ['--disable-gpu', '--disable-gpu-compositing']
+PROGRAM_WRAPPER = '''#!/usr/bin/env bash
+# Start {name} in the Adobe Wine prefix (made from its Start Menu shortcut).
+cd {workdir} 2>/dev/null || cd {exedir}
+export ADOBE_WINE_LOG="${{ADOBE_WINE_LOG:-$HOME/.local/share/adobe-wine/logs/{slug}.log}}"
+ADOBE_WINE_PREFIX={prefix} exec "$HOME/.local/bin/adobe-wine" {exe} {args}
+'''
+
+
+def read_lnk(path):
+    """Target, arguments, working folder and icon of a Windows .lnk (Windows paths), or None."""
+    with open(path, 'rb') as f:
+        data = f.read()
+    if len(data) < 0x4c or struct.unpack_from('<I', data, 0)[0] != 0x4c:
+        return None
+    flags = struct.unpack_from('<I', data, 0x14)[0]
+    pos, out = 0x4c, {}
+    if flags & LNK_FLAGS_IDLIST:
+        pos += 2 + struct.unpack_from('<H', data, pos)[0]
+    if flags & LNK_FLAGS_LINKINFO:
+        size, header, info_flags, _, base = struct.unpack_from('<IIIII', data, pos)
+        if info_flags & 1:                                   # VolumeIDAndLocalBasePath
+            if header >= 0x24:
+                ubase = struct.unpack_from('<I', data, pos + 0x1c)[0]
+                end = data.index(b'\0\0', pos + ubase)
+                end += (end - pos - ubase) % 2
+                out['target'] = data[pos + ubase:end].decode('utf-16-le', 'replace')
+            else:
+                out['target'] = data[pos + base:data.index(b'\0', pos + base)].decode('cp1252', 'replace')
+        pos += size
+    for bit, key in LNK_STRINGS:
+        if flags & bit:
+            count = struct.unpack_from('<H', data, pos)[0]
+            pos += 2
+            n = count * 2 if flags & LNK_UNICODE else count
+            raw = data[pos:pos + n]
+            out[key] = raw.decode('utf-16-le' if flags & LNK_UNICODE else 'cp1252', 'replace')
+            pos += n
+    if 'target' not in out and out.get('relative'):
+        out['target'] = os.path.normpath(os.path.join(os.path.dirname(path), out['relative']))
+    return out if out.get('target') else None
+
+
+def unix_path(prefix, winpath):
+    """C:\\Program Files\\X.exe -> the file in the prefix (case-insensitive), or None."""
+    winpath = os.path.expandvars(winpath.replace('%', '$')) if '%' in winpath else winpath
+    m = re.match(r'([A-Za-z]):[\\/]*(.*)', winpath)
+    if not m:
+        return winpath if os.path.exists(winpath) else None
+    path = os.path.realpath(os.path.join(prefix, 'dosdevices', m.group(1).lower() + ':'))
+    for part in filter(None, re.split(r'[\\/]+', m.group(2))):
+        try:
+            names = os.listdir(path)
+        except OSError:
+            return None
+        match = next((n for n in names if n == part), None) or next((n for n in names if n.lower() == part.lower()), None)
+        if match is None:
+            return None
+        path = os.path.join(path, match)
+    return path
+
+
+def start_menu_shortcuts(prefix):
+    roots = [os.path.join(prefix, 'drive_c', 'ProgramData', 'Microsoft', 'Windows', 'Start Menu')]
+    users = os.path.join(prefix, 'drive_c', 'users')
+    if os.path.isdir(users):
+        roots += [os.path.join(users, u, 'AppData', 'Roaming', 'Microsoft', 'Windows', 'Start Menu')
+                  for u in sorted(os.listdir(users)) if u.lower() != 'public']
+    for root in roots:
+        for d, _, files in os.walk(root):
+            for f in sorted(files):
+                if f.lower().endswith('.lnk'):
+                    yield os.path.join(d, f)
+
+
+def installer_desktop_lnks(prefix, name):
+    """.lnk files named NAME that an installer put on the desktop (yours or the prefix's Public one)."""
+    found = []
+    for desktop in (desktop_dir(), os.path.join(prefix, 'drive_c', 'users', 'Public', 'Desktop')):
+        if os.path.isdir(desktop):
+            found += [os.path.join(desktop, f) for f in os.listdir(desktop) if f.lower() == name.lower() + '.lnk']
+    return found
+
+
+def install_programs(prefixes, adobe_exes, made, new_apps):
+    """Menu entries (and desktop shortcuts where the installer made one) for the other Windows
+    programs in the Start Menu: plugin tools, ZXP installers, Maxon App, ..."""
+    apps_dir = os.path.join(DATA, 'applications')
+    scripts = os.path.join(DATA, 'adobe-wine', 'programs')
+    os.makedirs(scripts, exist_ok=True); os.makedirs(ICONS, exist_ok=True)
+    keep = set()
+    for prefix in prefixes:
+        for lnk in start_menu_shortcuts(prefix):
+            name = os.path.splitext(os.path.basename(lnk))[0]
+            if SKIP_LNK.search(name):
+                continue
+            try:
+                info = read_lnk(lnk)
+            except (OSError, struct.error, ValueError):
+                continue
+            exe = info and unix_path(prefix, info['target'])
+            if not exe or not exe.lower().endswith('.exe') or not os.path.isfile(exe):
+                continue
+            if os.path.realpath(exe) in adobe_exes:            # the Adobe apps have their own entries
+                continue
+            key = slug(name)
+            path = os.path.join(apps_dir, PROGRAM_PREFIX + key + '.desktop')
+            if path in keep:
+                continue
+            keep.add(path)
+            workdir = unix_path(prefix, info['workdir']) if info.get('workdir') else None
+            args = [a.strip('"') for a in re.findall(r'"[^"]*"|\S+', info.get('args', ''))]
+            if os.path.exists(os.path.join(os.path.dirname(exe), 'libcef.dll')):
+                args += CEF_ARGS
+            script = os.path.join(scripts, key)
+            with open(script, 'w') as f:
+                f.write(PROGRAM_WRAPPER.format(name=name, exe=shlex.quote(exe), prefix=shlex.quote(prefix), slug=key,
+                                               exedir=shlex.quote(os.path.dirname(exe)),
+                                               workdir=shlex.quote(workdir or os.path.dirname(exe)),
+                                               args=' '.join(shlex.quote(a) for a in args)))
+            os.chmod(script, 0o755)
+            icon_src = exe
+            if info.get('icon'):
+                icon_file = unix_path(prefix, info['icon'].split(',')[0])
+                if icon_file and icon_file.lower().endswith(('.exe', '.dll')):
+                    icon_src = icon_file
+            try:
+                icon = extract_icon(icon_src, os.path.join(ICONS, PROGRAM_PREFIX + key))
+            except Exception:
+                icon = None
+            exe_class = re.sub(r'[^A-Za-z0-9_-]', '', os.path.splitext(os.path.basename(exe))[0])
+            entry = ['[Desktop Entry]', 'Type=Application', f'Name={name}',
+                     f'Comment={name} (Windows program in the Adobe Wine prefix)',
+                     f'Exec="{script}"', f'Icon={icon or "application-x-ms-dos-executable"}',
+                     'Terminal=false', 'Categories=AudioVideo;Video;', f'StartupWMClass=steam_app_{exe_class}',
+                     'StartupNotify=true', f'X-Adobe-Wine-Shortcut={lnk}']
+            first = not os.path.exists(path)
+            with open(path, 'w') as f:
+                f.write('\n'.join(entry) + '\n')
+            # Desktop: only where the installer put the program on the desktop, as on Windows
+            lnks = installer_desktop_lnks(prefix, name)
+            target = os.path.join(desktop_dir(), os.path.basename(path))
+            on_desktop = False
+            if lnks:
+                on_desktop = not os.path.exists(target)
+                write_shortcut(path, target)
+                for l in lnks:
+                    if l.startswith(desktop_dir() + os.sep):
+                        os.remove(l)
+                made.add(os.path.basename(path))
+            elif os.path.exists(target):
+                write_shortcut(path, target)       # keep it up to date
+            if first or on_desktop:
+                new_apps.append(name)
+            print(f'  {name}: menu entry' + (' + desktop shortcut' if on_desktop else ''))
+    # Programs uninstalled since: their entries go too (desktop shortcuts are the user's to delete)
+    for f in os.listdir(apps_dir):
+        p = os.path.join(apps_dir, f)
+        if f.startswith(PROGRAM_PREFIX) and f.endswith('.desktop') and p not in keep:
+            os.remove(p)
+            script = os.path.join(scripts, f[len(PROGRAM_PREFIX):-len('.desktop')])
+            if os.path.exists(script):
+                os.remove(script)
+
+
 def install_exe_handler():
     path = os.path.join(DATA, 'applications', 'adobe-wine-open.desktop')
     entry = ['[Desktop Entry]', 'Type=Application', 'Name=Windows Program (Adobe Wine)',
@@ -234,8 +409,13 @@ if __name__ == '__main__':
         except OSError:
             made = set()
         with open(sys.argv[1]) as f:
-            for app in json.load(f):
-                install(app, made, new_apps)
+            apps = json.load(f)
+        for app in apps:
+            install(app, made, new_apps)
+        prefixes = list(dict.fromkeys([a['prefix'] for a in apps] +
+                                      [p for p in [os.environ.get('ADOBE_WINE_DEFAULT_PREFIX')]
+                                       if p and os.path.isdir(os.path.join(p, 'drive_c'))]))
+        install_programs(prefixes, {os.path.realpath(a['exe']) for a in apps}, made, new_apps)
         os.makedirs(os.path.dirname(SHORTCUTS_MADE), exist_ok=True)
         with open(SHORTCUTS_MADE, 'w') as f:
             f.write('\n'.join(sorted(made)) + '\n')

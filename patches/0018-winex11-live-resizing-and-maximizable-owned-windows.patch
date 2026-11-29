@@ -1,0 +1,73 @@
+Subject: [PATCH 4/4] winex11: Live resizing, and maximizable owned windows
+ under Mutter-based WMs
+
+Clicking a window's title bar or border sends WM_TAKE_FOCUS; wait_grab_pointer then
+slept until the window manager released its pointer grab, which lasts for the whole
+move or resize. The thread handled nothing meanwhile, so windows were only laid out
+again after the mouse button was released (Optical Flares in After Effects). Wait at
+most 50 ms for the grab: enough for a click, while a drag goes on live as on Windows.
+
+Owned windows with a maximize box and a sizing border get _NET_WM_WINDOW_TYPE_NORMAL
+(still transient for their owner) instead of _DIALOG: Mutter and Muffin never maximize
+dialogs, so double-clicking the title bar of such a window did nothing.
+---
+ dlls/winex11.drv/event.c  | 17 +++++++++++++----
+ dlls/winex11.drv/window.c |  6 +++++-
+ 2 files changed, 18 insertions(+), 5 deletions(-)
+
+diff --git a/dlls/winex11.drv/event.c b/dlls/winex11.drv/event.c
+index 3c0298e..98682b0 100644
+--- a/dlls/winex11.drv/event.c
++++ b/dlls/winex11.drv/event.c
+@@ -324,6 +324,7 @@ static Bool filter_event( Display *display, XEvent *event, char *arg )
+ static void wait_grab_pointer( Display *display )
+ {
+     RECT rect;
++    int tries;
+ 
+     /* unnecessary on gamescope, windows cannot be moved with the mouse */
+     if (X11DRV_HasWindowManager( "steamcompmgr" )) return;
+@@ -332,14 +333,22 @@ static void wait_grab_pointer( Display *display )
+     NtUserGetClipCursor( &rect );
+     NtUserClipCursor( NULL );
+ 
+-    while (XGrabPointer( display, root_window, False, 0, GrabModeAsync, GrabModeAsync,
+-                         None, None, CurrentTime ) != GrabSuccess)
++    /* A click on the title bar or a border is over quickly. A grab that lasts is the window
++     * manager moving or resizing the window: waiting for it to end kept the thread from
++     * handling anything, and the window was only laid out again once the mouse button was
++     * released, unlike Windows' live resizing. */
++    for (tries = 0; tries < 5; tries++)
+     {
+         LARGE_INTEGER timeout = {.QuadPart = -10 * (ULONGLONG)10000};
++
++        if (XGrabPointer( display, root_window, False, 0, GrabModeAsync, GrabModeAsync,
++                          None, None, CurrentTime ) == GrabSuccess)
++        {
++            XUngrabPointer( display, CurrentTime );
++            break;
++        }
+         NtDelayExecution( FALSE, &timeout );
+     }
+-
+-    XUngrabPointer( display, CurrentTime );
+     XFlush( display );
+ 
+     /* restore the previously used clipping rect */
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index d2ea27d..0ae1863 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -1189,7 +1189,11 @@ static void set_style_hints( struct x11drv_win_data *data, DWORD style, DWORD ex
+      * only normal windows, and doesn't handle correctly TRANSIENT_FOR hint for
+      * dialogs owned by fullscreen windows.
+      */
+-    if (((style & WS_POPUP) || (ex_style & WS_EX_DLGMODALFRAME)) && owner)
++    /* Owned windows with a maximize box stay normal windows (transient for their owner):
++     * Mutter-based window managers never maximize dialogs, not even from the title bar
++     * (the Optical Flares window in After Effects). */
++    if (((style & WS_POPUP) || (ex_style & WS_EX_DLGMODALFRAME)) && owner &&
++        !((style & WS_MAXIMIZEBOX) && (style & WS_THICKFRAME)))
+         window_set_net_wm_window_type( data, XATOM__NET_WM_WINDOW_TYPE_DIALOG );
+     else
+         window_set_net_wm_window_type( data, XATOM__NET_WM_WINDOW_TYPE_NORMAL );

@@ -35,6 +35,11 @@ starting or signing in fixed.
 | Media Encoder hangs at start-up on "Loading 3DStroke.aex" (Red Giant plugins)                                                                              | The plugins send their licence request to the Red Giant service as base64 made by `CryptBinaryToStringA`; for a multiple of 48 bytes Wine ended the text with two line breaks and no NUL, the request picked up stray bytes, the service could not decrypt it and never answered. Base64 text now ends with one line break, as on Windows ([0012](patches/0012-crypt32-base64-ends-with-one-line-break.patch)) |
 | Clicking an output file in Media Encoder (or any "show in folder") opens Wine's file browser                                                               | Wine's `explorer.exe` hands folders and `/select,FILE` to `winereveal.exe`, which opens your Linux file manager with the file selected (`org.freedesktop.FileManager1`, else `xdg-open`) ([0013](patches/0013-explorer-folders-open-in-the-linux-file-manager.patch))                                                     |
 | Heavy ghosting while scrolling the Effects & Presets panel (pieces of the timeline flash inside it)                                                        | AE scrolls its stacked panels by moving tall child windows; Wine copied their whole old rectangle, including what lay outside the panel, and never repainted it. Only the visible part is copied now and the rest is repainted before the next frame ([0014](patches/0014-win32u-moved-child-windows-copy-only-visible-bits.patch)) |
+| Files dragged from the file manager (Nemo, Nautilus, ...) onto the Project panel or the timeline are not imported | A quick drag sends one XdndPosition: Wine forgot the effect After Effects accepted in DragEnter and cancelled the drop. Wine now calls DragOver right after DragEnter as Windows' drag loop does (After Effects only looks at the files there), gives Drop the effects the source allows and the key state without the released button, and offers file drops COPY, MOVE and LINK like Explorer, while telling the file manager it was a copy (a "move" answer would let it delete the file) ([0016](patches/0016-user32-winex11-drops-from-linux-file-managers-as-from-explorer.patch)) |
+| Dragging a panel flashes the panels with opaque white and blue | After Effects draws the drop zones as layered child windows at 15% opacity (Windows 8+). Wine drew them like plain child windows; layered children now draw into their own bits, which are blended over the parent when the window is shown ([0017](patches/0017-win32u-server-blend-layered-child-windows.patch)) |
+| Resizing a window (Optical Flares Options) only redraws it once the mouse button is released | Proton waited for the window manager's pointer grab to end before handling a click on the frame, i.e. for the whole resize; it now waits at most 50 ms, so the window lays itself out while it is being resized ([0018](patches/0018-winex11-live-resizing-and-maximizable-owned-windows.patch)) |
+| Double-clicking the title bar of a plugin window (Optical Flares Options) does not maximize it | Owned windows were typed as dialogs, which Muffin/Mutter never maximize; those with a maximize box are now normal windows that stay on top of their owner ([0018](patches/0018-winex11-live-resizing-and-maximizable-owned-windows.patch)) |
+| aescripts ZXP/UXP installer starts but never shows its window | Its helper connects to the installer through a named pipe that the installer recreates between connections; when the pipe went away during the helper's wait, Wine ended the wait with ERROR_HANDLES_CLOSED instead of "not found", .NET threw instead of trying again, and the helper crashed in a loop ([0019](patches/0019-server-named-pipe-wait-ends-when-the-pipe-goes-away.patch)) |
 | Video Copilot installers / FX Console show no text (Direct2D apps)                                                                                         | DirectWrite only sees fonts in the registry font list and falls back on Tahoma. Proton's fonts are linked into `C:\windows\Fonts` and registered, stale "External Fonts" records that made Wine delete those entries are removed, and `adobe-wine` puts them back (`ae-linux fonts`) if they ever go missing              |
 | Fonts installed on Linux: Helvetica missing from AE's font menu, Tahoma or Courier New Bold listed wrongly, real Microsoft fonts shown as look-alikes | Wine passes the desktop's fonts (`~/.local/share/fonts`, `/usr/share/fonts`) to Windows programs, but its "Helvetica → Arial" and "Times → Times New Roman" substitutes hid an installed Helvetica, Proton's look-alikes (Noto Sans named "Microsoft Sans Serif", …) were found before the real Microsoft fonts, and Adobe's font list cache kept entries of replaced fonts. Substitutes are dropped when the real font is installed, `C:\windows\Fonts` points at the real Microsoft fonts when you have them, and the Adobe font list is rebuilt after fonts are installed or removed (`adobe-wine` checks at each start; `ae-linux fonts`) |
 | VC++ 2015-2022 redistributable setups fail: "Failed to load manifest as XML document" (0x80040111)                                                         | Wine's builtin `msxml2` re-claims `Msxml2.DOMDocument` & co. on every prefix update, but with Microsoft's MSXML 3 installed those MSXML 2.6 classes don't exist; the names are pointed back at MSXML 3, as on Windows                                                                                                     |
@@ -135,6 +140,14 @@ Effects 2020"). This happens by itself when an installer you double-clicked fini
 the Adobe installer puts on the desktop is replaced by the shortcut. A shortcut you delete is not
 put back. `ae-linux launchers` does it by hand.
 
+The other programs installers put in the Windows Start Menu (aescripts + aeplugins, the ZXP/UXP
+installer, Maxon App, Boris FX and Red Giant tools, ...) get a menu entry with their icon too, and a
+desktop shortcut when the installer put one on the desktop; uninstallers and help links are left out,
+and the entries go away when the program is uninstalled. Entries appear within seconds of an installer
+creating its shortcuts, even while programs it started (tray apps) keep running. Programs built on
+Chromium Embedded (CefSharp, e.g. the aescripts apps) are started with `--disable-gpu
+--disable-gpu-compositing`: rendered through DXVK on the GPU their pages lagged and clicks missed.
+
 ### Plugins and other Windows installers
 
 Double-click any `.exe`, `.msi`, `.lnk` or `.bat` in your file manager: it runs in the Adobe
@@ -178,6 +191,7 @@ ae-linux install-app SETUP.exe   run an Adobe installer in the prefix
 ae-linux theme [PREFIX]          re-apply after changing your desktop theme
 ae-linux fonts [PREFIX]          refresh fonts now (otherwise done at the next app start)
 ae-linux verify [PREFIX]         check all Adobe files against Adobe's signatures
+ae-linux dotnet [PREFIX]         Microsoft .NET Framework 4.8 (for .NET tools like the ZXP installer)
 adobe-wine PROGRAM.exe           run anything in the Adobe prefix (winecfg, regedit, …)
 ```
 
@@ -188,6 +202,11 @@ adobe-wine PROGRAM.exe           run anything in the Adobe prefix (winecfg, rege
 - The red playhead moves every 50 ms during preview by default; for a smoother line set
   "Time needle scrub and preview update frequency (seconds)" to `0.016000` in
   `Adobe After Effects 17.7 Prefs.txt` (AE closed).
+- Free RAM matters more than anything else for speed. After Effects sizes its caches from the total
+  RAM as on Windows, but Firefox, Discord and the CEF-based plugin managers (aescripts + aeplugins,
+  ZXP installer: ~1.5 GB together) need theirs too; when the system starts swapping, everything
+  stutters. With 16 GB, set *Edit → Preferences → Memory & Performance → RAM reserved for other
+  applications* to about 6 GB, and quit the plugin managers when you don't need them.
 - On hybrid-GPU laptops, plug in: battery power-saving profiles throttle the CPU and GPU
   hard, which shows up as stutter in the timeline.
 - Text is rendered by FreeType, so it looks slightly different from Windows ClearType.
@@ -201,11 +220,15 @@ adobe-wine PROGRAM.exe           run anything in the Adobe prefix (winecfg, rege
   (newer versions of `install.sh` do this themselves).
 - **No GPU acceleration / no CUDA**: check `nvidia-smi` works. Without the NVIDIA driver After Effects
   runs on the CPU only.
-- Apps started from the menu log Wine errors and drag-and-drop events to
-  `~/.local/share/adobe-wine/logs/<app>.log` (previous run: `.log.1`); `ADOBE_WINE_LOG=-` turns it off.
+- Apps started from the menu log Wine errors to `~/.local/share/adobe-wine/logs/<app>.log` (previous
+  run: `.log.1`); `ADOBE_WINE_LOG=-` turns it off. To see what a drag and drop does, start the app with
+  `WINEDEBUG=-all,err+all,trace+clipboard` (clipboard and drop calls; slows the app down).
 - Open/Save dialog calls are traced to `C:\users\steamuser\AppData\Local\Temp\adobe-filedialog.log`
   inside the prefix.
 - `ae-linux verify` shows any Adobe file that no longer matches Adobe's signature.
+- **A plugin tool built on .NET starts but shows no window or crashes** (aescripts + aeplugins ZXP/UXP
+  installer): Wine's own .NET (Wine Mono) lacks what it needs. `ae-linux dotnet` installs Microsoft's
+  .NET Framework 4.8 into the prefix (and keeps it on Windows 10, which After Effects needs).
 - Something slow? Run `dev/ae-profile.sh 15` and repeat the slow action for 15 seconds: it
   prints CPU per thread and where the app's main thread spends its time (stack samples).
 
@@ -219,7 +242,11 @@ adobe-wine PROGRAM.exe           run anything in the Adobe prefix (winecfg, rege
 ## How it works
 
 - `lib/patch_runner.py` applies the fixes in `patches/` as small binary patches to the
-  pinned runner build, refusing any file whose SHA-256 it does not know. Fixes that need new
+  pinned runner build, refusing any file whose SHA-256 it does not know. The 64-bit
+  `winex11.so`, `win32u.so`/`.dll`, `user32.dll`, `winevulkan.so`/`.dll`, `vulkan-1.dll`,
+  `comdlg32.dll` and `wineserver` are replaced instead by the
+  runner's own Wine source (CachyOS/wine-cachyos at the commit the release was built from) with
+  all of `patches/` applied: `src/wine/build.sh` builds them into `prebuilt/wine/`. Fixes that need new
   code are assembled from `src/runner-caves/` (`build.py` writes `lib/mshtml_caves.py`).
 - `src/filedialog/` is a COM server registered (in the Adobe prefix only) for
   `CLSID_FileOpenDialog`/`CLSID_FileSaveDialog`; it hands each request to

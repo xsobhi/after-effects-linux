@@ -74,12 +74,13 @@ exe="${exe%.[eE][xX][eE]}"
 exe="${exe//[^A-Za-z0-9_-]/}"
 if [[ -n "$exe" ]]; then
     export SteamAppId="$exe"
-    # App start scripts set ADOBE_WINE_LOG: Wine errors and drag-and-drop events go there.
+    # App start scripts set ADOBE_WINE_LOG: Wine errors go there. (Tracing clipboard and
+    # drag-and-drop calls by default cost time in every thread: WINEDEBUG=+clipboard for that.)
     # (Not for plain commands: tools read the output of cmd, reg, winepath, ...)
     if [[ -n "${ADOBE_WINE_LOG:-}" && "$ADOBE_WINE_LOG" != - ]]; then
         mkdir -p "$(dirname "$ADOBE_WINE_LOG")"
         [[ -f "$ADOBE_WINE_LOG" ]] && mv -f "$ADOBE_WINE_LOG" "$ADOBE_WINE_LOG.1"
-        [[ "$WINEDEBUG" == -all ]] && export WINEDEBUG="-all,err+all,trace+xdnd,trace+clipboard"
+        [[ "$WINEDEBUG" == -all ]] && export WINEDEBUG="-all,err+all"
         exec >> "$ADOBE_WINE_LOG" 2>&1
     fi
     helper="$here/../lib/wm_helper.py"

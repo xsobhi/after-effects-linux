@@ -18,14 +18,19 @@ Pause 2 ms after glFinish/XFlush on this path (offscreen drawable, no
 GLX_OML_sync_control). Applied to the Proton-CachyOS 11.0 build as a binary patch by
 lib/patch_runner.py.
 ---
+diff --git a/dlls/winex11.drv/opengl.c b/dlls/winex11.drv/opengl.c
+index 2f1b53f..6959f2b 100644
 --- a/dlls/winex11.drv/opengl.c
 +++ b/dlls/winex11.drv/opengl.c
-@@ -1483,12 +1483,17 @@
-         if (pglXWaitForSbcOML) pglXWaitForSbcOML( gdi_display, gl->drawable, target_sbc, &ust, &msc, &sbc );
-     }
+@@ -31,6 +31,7 @@
  
-     if (offscreen && !pglXWaitForSbcOML)
-     {
+ #include <assert.h>
+ #include <stdlib.h>
++#include <poll.h>
+ #include <string.h>
+ #include <dlfcn.h>
+ #include <sys/socket.h>
+@@ -1493,6 +1494,9 @@ static BOOL x11drv_surface_swap( struct opengl_drawable *base )
          /* no GLX_OML_sync_control (NVIDIA): make sure the swap is done before the copy */
          funcs->p_glFinish();
          XFlush( gdi_display );
@@ -35,4 +40,3 @@ lib/patch_runner.py.
      }
  
      client_surface_present( base->client );
-     return TRUE;

@@ -10,6 +10,7 @@
 #   ae-linux theme [PREFIX]           re-apply the desktop theme after changing it
 #   ae-linux fonts [PREFIX...]        bring fonts up to date (adobe-wine does it when needed)
 #   ae-linux verify [PREFIX]          check every Adobe program file against Adobe's signature
+#   ae-linux dotnet [PREFIX]          Microsoft .NET Framework 4.8 for .NET plugin tools (ZXP installer)
 #   ae-linux gui                      the same, with dialogs (what the menu entry runs)
 set -euo pipefail
 here=$(dirname "$(readlink -f "$0")")
@@ -29,7 +30,7 @@ make_launchers() {
     local json
     json=$(mktemp --suffix=.json)
     found_json "$@" > "$json"
-    ADOBE_WINE_MENU="${ADOBE_WINE_MENU:-1}" ADOBE_WINE_EXE_HANDLER="${ADOBE_WINE_EXE_HANDLER:-1}" \
+    ADOBE_WINE_DEFAULT_PREFIX="$DEFAULT_PREFIX" ADOBE_WINE_MENU="${ADOBE_WINE_MENU:-1}" ADOBE_WINE_EXE_HANDLER="${ADOBE_WINE_EXE_HANDLER:-1}" \
         python3 "$LIB_DIR/launchers.py" "$json"
     rm -f "$json"
 }
@@ -40,7 +41,31 @@ case "$cmd" in
     scan) ADOBE_WINE_DEFAULT_PREFIX="$DEFAULT_PREFIX" python3 "$LIB_DIR/scan.py" "$@" ;;
     launchers)
         if [[ "${1:-}" == --wait && -n "$WINESERVER_BIN" ]]; then
-            WINEPREFIX="$DEFAULT_PREFIX" timeout 6h "$WINESERVER_BIN" -w 2>/dev/null || true
+            # After an installer: add entries as soon as its shortcuts appear. Waiting for the
+            # prefix to go idle is not enough: tray programs (aescripts + aeplugins, ZXP
+            # installer, Maxon App, ...) keep it running for the whole session. One watcher at
+            # a time; it ends when the prefix stops, or after 6 hours.
+            exec 9>"${XDG_RUNTIME_DIR:-/tmp}/adobe-wine-launchers.lock"
+            flock -n 9 || exit 0
+            shortcuts_state() {
+                find "$DEFAULT_PREFIX/drive_c/ProgramData/Microsoft/Windows/Start Menu" \
+                     "$DEFAULT_PREFIX"/drive_c/users/*/AppData/Roaming/Microsoft/Windows/Start\ Menu \
+                     "$DEFAULT_PREFIX/drive_c/Program Files/Adobe" "$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")" \
+                     -maxdepth 4 \( -iname '*.lnk' -o -iname '*.exe' \) -printf '%p %T@\n' 2>/dev/null | sort | md5sum
+            }
+            last=$(shortcuts_state)
+            end=$((SECONDS + 6 * 3600))
+            while ((SECONDS < end)); do
+                if WINEPREFIX="$DEFAULT_PREFIX" timeout 15 "$WINESERVER_BIN" -w 2>/dev/null; then
+                    break                                   # prefix stopped
+                fi
+                now=$(shortcuts_state)
+                if [[ "$now" != "$last" ]]; then
+                    sleep 3                                 # let the installer finish writing
+                    make_launchers
+                    last=$(shortcuts_state)
+                fi
+            done
         fi
         make_launchers ;;
     setup)
@@ -72,6 +97,14 @@ case "$cmd" in
         python3 "$LIB_DIR/verify_adobe.py" --scan "${dirs[@]}" ;;
     fonts)  # font list repair, desktop fonts for Adobe apps (adobe-wine runs it when needed)
         for p in "${@:-$DEFAULT_PREFIX}"; do fix_fonts "$p"; done ;;
+    dotnet)  # .NET Framework 4.8 instead of Wine Mono: CefSharp/.NET tools (aescripts ZXP/UXP
+             # installer) fail under Mono. winetricks leaves the prefix on Windows 7; AE needs 10.
+        prefix=${1:-$DEFAULT_PREFIX}
+        stop_prefix "$prefix"
+        say "Installing Microsoft .NET Framework 4.8 into $prefix (downloads ~120 MB, takes 10-15 min)"
+        run_winetricks "$prefix" dotnet48
+        run_winetricks "$prefix" win10
+        say "Done." ;;
     gui) exec "$here/ae-linux-gui" ;;
-    *) sed -n '2,12s/^# \{0,1\}//p' "$0" ;;
+    *) sed -n '2,13s/^# \{0,1\}//p' "$0" ;;
 esac
