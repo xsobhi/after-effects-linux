@@ -57,6 +57,10 @@ any more: they are replaced by the same Wine source built with all of patches/
   winex11 windows lay themselves out while they are being resized (not only once the mouse
           button is released); owned windows with a maximize box can be maximized from
           the title bar under Muffin/Mutter.
+  menus   menu items whose ID is -1 or -2 can be chosen (After Effects' "Undock Panel"
+          did nothing and left the menu open).
+  cep     CEP panels (MotionBro, Flow: Chromium pages in another process) are drawn where
+          they are, not a menu bar's height too high over the panel's tab row.
 """
 import hashlib
 import os
