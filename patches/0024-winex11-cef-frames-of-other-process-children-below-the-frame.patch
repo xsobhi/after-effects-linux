@@ -1,0 +1,45 @@
+From 7f000188aa6e9ed74ea6e984e0a2a039ed038a68 Mon Sep 17 00:00:00 2001
+From: xsobhi <59281574+xsobhi@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 14:52:10 +0200
+Subject: [PATCH] winex11: Present CEF frames of other-process child windows
+ below the toplevel's frame.
+
+The client area offset of a toplevel in its X window (frame, menu bar) is only known in
+the toplevel's process. A child window of another process (CEPHtmlEngine's page in an
+After Effects panel) presented its GPU frames without it, that much too high: over the
+panel's tab row, with a strip left empty at the bottom, while input landed in the right
+place. Take the offset from where X has the toplevel's window.
+---
+ dlls/winex11.drv/init.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/dlls/winex11.drv/init.c b/dlls/winex11.drv/init.c
+index 479ff42..248e14b 100644
+--- a/dlls/winex11.drv/init.c
++++ b/dlls/winex11.drv/init.c
+@@ -523,6 +523,22 @@ static void X11DRV_client_surface_present( struct client_surface *client, HDC hd
+                     data->rects.client.top - data->rects.visible.top );
+         release_win_data( data );
+     }
++    else if (window)
++    {
++        /* The toplevel belongs to another process (a CEF page in an Adobe CEP panel), so its
++         * client area offset in its X window (frame, menu bar) is not known here: without it
++         * the frame landed that much too high. Take it from where X has the window. */
++        POINT client = {0, 0}, origin;
++        Window child;
++        int x, y;
++
++        NtUserMapWindowPoints( toplevel, 0, &client, 1, NtUserGetWinMonitorDpi( toplevel, MDT_WINE_RAW_DPI ) );
++        if (XTranslateCoordinates( gdi_display, window, DefaultRootWindow( gdi_display ), 0, 0, &x, &y, &child ))
++        {
++            origin = root_to_virtual_screen( x, y );
++            OffsetRect( &rect_dst, client.x - origin.x, client.y - origin.y );
++        }
++    }
+ 
+     if (get_dc_drawable( surface->hdc_dst, &rect ) != window || !EqualRect( &rect, &rect_dst ))
+         set_dc_drawable( surface->hdc_dst, window, &rect_dst, IncludeInferiors );
+-- 
+2.43.0
+
