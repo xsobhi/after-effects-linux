@@ -1,0 +1,120 @@
+From ce2253ad447284a781166caf2ea28fcf916e9511 Mon Sep 17 00:00:00 2001
+From: xsobhi <59281574+xsobhi@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 12:08:22 +0200
+Subject: [PATCH] win32u: Flushing layered children doesn't take the user lock.
+
+Moving a panel in After Effects could freeze it for good: set_window_pos() takes the
+surface locks with the user lock held, and flushing a surface took the user lock (in
+get_window_long()) with the surface lock held. Ask the server about the layered children
+instead, and create their surfaces without holding layered_lock.
+---
+ dlls/win32u/dce.c | 50 +++++++++++++++++++++++++++++++++++++++++------
+ 1 file changed, 44 insertions(+), 6 deletions(-)
+
+diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
+index eb4f943..772b1c0 100644
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -663,22 +663,54 @@ static BOOL is_layered_child( HWND hwnd, COLORREF *key, BYTE *alpha, DWORD *flag
+     return !!(lflags & (LWA_ALPHA | LWA_COLORKEY));
+ }
+ 
++/* The same for a window known as a layered child, while flushing. Flushing holds surface
++ * locks, which set_window_pos() takes with the user lock held: nothing in there may take the
++ * user lock (get_window_long() does for windows of this process), so only ask the server. */
++static BOOL get_layered_child_attributes( HWND hwnd, COLORREF *key, BYTE *alpha, DWORD *flags )
++{
++    BOOL ret;
++
++    SERVER_START_REQ( get_window_layered_info )
++    {
++        req->handle = wine_server_user_handle( hwnd );
++        if ((ret = !wine_server_call( req )))
++        {
++            *key   = reply->color_key;
++            *alpha = reply->alpha;
++            *flags = reply->flags;
++        }
++    }
++    SERVER_END_REQ;
++    return ret && (*flags & (LWA_ALPHA | LWA_COLORKEY));
++}
++
+ /* the private surface a layered child draws into (with a reference), or NULL */
+ static struct window_surface *get_layered_child_surface( HWND hwnd, HWND top, struct window_surface *top_surface )
+ {
+-    struct window_surface *surface = NULL;
++    struct window_surface *surface = NULL, *created = NULL, *old = NULL;
+     struct layered_child *child, *found = NULL;
++    BOOL create;
+ 
+     if (top_surface == &dummy_surface || !top_surface->color_bitmap) return NULL;
+     if (!is_layered_child( hwnd, NULL, NULL, NULL )) return NULL;
+ 
++    /* create the surface without holding the lock */
++    pthread_mutex_lock( &layered_lock );
++    create = TRUE;
++    LIST_FOR_EACH_ENTRY( child, &layered_children, struct layered_child, entry )
++        if (child->hwnd == hwnd && child->top == top && child->surface &&
++            EqualRect( &child->surface->rect, &top_surface->rect )) { create = FALSE; break; }
++    pthread_mutex_unlock( &layered_lock );
++    if (create) create_offscreen_window_surface( top, &top_surface->rect, &created );
++
+     pthread_mutex_lock( &layered_lock );
+     LIST_FOR_EACH_ENTRY( child, &layered_children, struct layered_child, entry )
+         if (child->hwnd == hwnd) { found = child; break; }
+ 
+-    if (found && (found->top != top || !EqualRect( &found->surface->rect, &top_surface->rect )))
++    if (found && (found->top != top || !found->surface ||
++                  !EqualRect( &found->surface->rect, &top_surface->rect )))
+     {
+-        window_surface_release( found->surface );
++        old = found->surface;
+         found->surface = NULL;
+         found->top = top;
+     }
+@@ -690,12 +722,15 @@ static struct window_surface *get_layered_child_surface( HWND hwnd, HWND top, st
+     }
+     if (found && !found->surface)
+     {
+-        create_offscreen_window_surface( top, &top_surface->rect, &found->surface );
++        found->surface = created;
++        created = NULL;
+         TRACE( "layered child %p of %p gets surface %p %s\n", hwnd, top, found->surface,
+                wine_dbgstr_rect( &top_surface->rect ) );
+     }
+     if (found && found->surface) window_surface_add_ref( (surface = found->surface) );
+     pthread_mutex_unlock( &layered_lock );
++    if (old) window_surface_release( old );
++    if (created) window_surface_release( created );
+     return surface;
+ }
+ 
+@@ -768,11 +803,14 @@ static void layered_children_add_bounds( struct window_surface *surface )
+     pthread_mutex_lock( &layered_lock );
+     LIST_FOR_EACH_ENTRY_SAFE( child, next, &layered_children, struct layered_child, entry )
+     {
++        COLORREF key;
++        BYTE alpha;
++        DWORD flags;
+         HRGN rgn = 0;
+ 
+         if (child->top != surface->hwnd) continue;
+ 
+-        if (!is_window( child->hwnd ) || !is_layered_child( child->hwnd, NULL, NULL, NULL ))
++        if (!get_layered_child_attributes( child->hwnd, &key, &alpha, &flags ))
+         {
+             add_bounds_rect( &surface->bounds, &child->shown );
+             list_remove( &child->entry );
+@@ -835,7 +873,7 @@ static void *layered_children_compose( struct window_surface *surface, const BIT
+         UINT i;
+ 
+         if (child->top != surface->hwnd || !child->surface) continue;
+-        if (!is_layered_child( child->hwnd, &key, &alpha, &flags )) continue;
++        if (!get_layered_child_attributes( child->hwnd, &key, &alpha, &flags )) continue;
+         if (!(rgn = get_layered_child_region( child->hwnd, child->top ))) continue;
+         NtGdiGetRgnBox( rgn, &child->shown );
+         if (!intersect_rect( &box, &child->shown, dirty ))
+-- 
+2.43.0
+
