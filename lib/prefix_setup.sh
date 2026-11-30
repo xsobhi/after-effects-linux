@@ -158,6 +158,8 @@ apply_theme() {  # apply_theme PREFIX [--running] — re-run after changing the 
         say "GTK rendering unavailable (python3-gi, -gi-cairo, -pil, a display): classic controls"
     fi
     python3 "$LIB_DIR/theme.py" "$reg" "${style[@]}"
+    # file type icons from the icon theme (blank pages otherwise, e.g. in AE's Project panel)
+    python3 "$LIB_DIR/file_icons.py" "$1" "$reg" 2>/dev/null || say "file type icons skipped (python3-gi, python3-pil)"
     # --running: leave open apps alone; windows opened from now on get the new look.
     [[ "${2:-}" == --running ]] || stop_prefix "$1"
     import_reg "$1" "$reg"
